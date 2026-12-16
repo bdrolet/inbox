@@ -38,7 +38,8 @@ work; "What the clients need" below lists what that means.
 - An event is published when a message arrives or is sent, so a client can
   react without polling.
 - A Mac service owned by inbox does the reading and the sending. It runs under
-  launchd all the time, and Full Disk Access is granted to its binary alone.
+  launchd all the time. Full Disk Access and the Messages permission are held
+  by a small native helper, never by a shared interpreter.
 - A send is never repeated when its outcome is unknown.
 
 ## Non-goals
@@ -107,11 +108,14 @@ For the Mac service, which is where Full Disk Access is solved:
    rest.** Smallest footprint for the permission, but two programs to build,
    install and keep in step.
 
-**The owner picked 2.** One program, in inbox's language, from code that
-already works. Whether macOS grants Full Disk Access to a packaged Python
-binary under launchd as cleanly as to a native one is unverified; the plan's
-first task is a throwaway build that proves it (see "Risks"). If it fails, the
-fallback is 3, with the same service around the helper.
+**The owner first picked 2, then 3.** The owner has no Apple Developer ID
+certificate. With an ad-hoc signature macOS ties a permission to the exact
+build, so a packaged Python service would be expected to lose Full Disk
+Access and the Messages permission on every rebuild. A small native helper
+that rarely changes keeps its grants, and the Python service around it runs
+unpackaged and can be updated freely. The service is still Python, in inbox,
+from people's code, as in 2; only the two operations that need a permission
+live in the helper.
 
 For how pipelines relates to inbox's storage, the owner picked: pipelines
 keeps drafts and approvals, asks inbox for messages, and subscribes to an
@@ -124,7 +128,9 @@ inbox event for arrivals. That fixes what inbox's events must carry.
 - Search is semantic.
 - Other services read, send and search through inbox, and their own storage
   is removed (in their own projects).
-- The Mac service is built as approach 2.
+- The Mac service is a Python service with a small native helper that holds
+  the permissions (approach 3).
+- The send ceiling is 50 per channel in any rolling hour.
 
 Everything below this line that is not one of those is the designer's call
 and is marked "(call)" where it is a real choice.
@@ -323,8 +329,8 @@ API returns no id, so WhatsApp always matches this way) and sets `send_id` on th
 message and `message_id` on the send.
 
 **Guards** (call): sending is off unless the Mac service runs with
-`INBOX_AGENT_SEND=1`, and a per-channel ceiling (default 30 sends in any
-rolling hour, `INBOX_AGENT_SEND_CEILING`). The ceiling is a rate limit, not a
+`INBOX_AGENT_SEND=1`, and a per-channel ceiling (default 50 sends in any
+rolling hour, the owner's number; `INBOX_AGENT_SEND_CEILING`). The ceiling is a rate limit, not a
 breaker: it is checked before claiming, so at the ceiling nothing more is
 claimed, the rest stay `queued` and go out as the hour rolls on, and the
 channel reads `paused`, `ceiling` until then. Nothing already claimed is
@@ -356,7 +362,31 @@ only for messages ingested live; a backfill publishes none.
 
 A Python package in the inbox repo, `agent/` (call), with its own small
 dependency set (no torch, no database driver): it talks to inbox only through
-the API.
+the API. It runs from its own virtualenv, unpackaged. Beside it is a native
+helper.
+
+**The helper** (`agent/helper/`, Swift, one source file, call) does exactly
+two things and nothing else:
+
+- `read`: return rows of `chat.db` after a given ROWID, as JSON lines, raw
+  (the `attributedBody` blob included, undecoded). Read-only; it takes no SQL
+  from its caller.
+- `send`: hand one text to Messages for a handle or a chat, and answer what
+  Messages said.
+
+It has no network access, reads no configuration, and logs nothing. It is
+built once with the system toolchain, ad-hoc signed and installed at a fixed
+path outside the repo checkout. Full Disk Access and Automation (for
+Messages) are granted to it by hand, once. It is rebuilt only when one of
+those two operations has to change, and the runbook says a rebuild means
+granting again. The Python service decodes, normalises, keeps cursors and
+does everything else.
+
+How the helper is started so that macOS attributes the access to it, and not
+to the Python process that asked, is the first thing the plan settles (see
+"Risks"). The requirement is fixed whichever way it comes out: the grants sit
+on the helper's binary, they survive an update of the Python service, and no
+shared interpreter is ever granted anything.
 
 - **Commands**: `inbox-agent run [--once] [--dry-run] [--channels ...]`,
   `inbox-agent status`, `inbox-agent backfill --channel ...`, and an install
@@ -365,12 +395,15 @@ the API.
 - **A pass, every 120 seconds**: for each channel, read what is new since the
   cursor, post it to `/agent/ingest` in batches, save the cursor; then claim
   and send; then heartbeat. One lock file keeps it to one instance.
-- **iMessage**: reads `chat.db` read-only, never marks anything read. The
-  reading, the `attributedBody` decoding and the Messages sender are moved
-  from the people repo's `clients/imessage_local.py`,
-  `services/imessage_export.py`, `services/imessage_live.py` and
-  `clients/imessage_send.py`, with their tests. People keeps its copies until
-  its own project deletes them.
+- **iMessage**: reads through the helper, never marks anything read, and
+  sends through the helper, then reads back to confirm. The row handling, the
+  `attributedBody` decoding and the send confirmation are moved from the
+  people repo's `clients/imessage_local.py`, `services/imessage_export.py`,
+  `services/imessage_live.py` and `clients/imessage_send.py`, with their
+  tests; the SQL and the AppleScript themselves are rewritten in the helper.
+  People keeps its copies until its own project deletes them. When a grant is
+  missing the channel reads `down` with a fixed reason (`no Full Disk
+  Access`, `no Automation permission`).
 - **WhatsApp**: reads the bridge's `messages.db` and `whatsapp.db` read-only,
   sends through `127.0.0.1:18765`; a closed port is `down`, `bridge down`.
   Carried over from `pipelines/client/packages/worker/src/channels/whatsapp.ts`.
@@ -380,13 +413,10 @@ the API.
   `inbox-agent@`, from a key file readable only by the owner (call: launchd
   has no interactive `gcloud` session to borrow). Terraform creates the
   account, lets it invoke `inbox-api`, and nothing else.
-- **Packaging**: a single-file executable (PyInstaller or equivalent), code
-  signed, installed outside the repo checkout so a rebuild is a deliberate
-  step. Full Disk Access and Automation (for Messages) are granted to it
-  once, by hand; the runbook says how.
 - **Logs**: JSON lines of ids, counts and outcome words.
-- **Tests** use a temporary SQLite `chat.db` and bridge store, a fake API and
-  a fake `osascript`; a guard refuses the real ones under test, as the
+- **Tests** use a fake helper (a script that answers from a temporary SQLite
+  `chat.db`), a temporary bridge store and a fake API; the helper's own tests
+  run its `read` against a temporary database and never call `send`; a guard refuses the real ones under test, as the
   pipelines worker's does.
 
 ### Backfill
@@ -440,12 +470,16 @@ never send the same message: each sends only what its own service queued.
 
 ## Risks
 
-- **Full Disk Access for a packaged Python binary.** Unverified. The plan
-  starts with a throwaway build that reads one row of `chat.db` under
-  launchd. Also to learn there: whether the grant survives a rebuild. With an
-  ad-hoc signature macOS ties the grant to the exact build; with a Developer
-  ID certificate it follows the signer. The owner's answer on which
-  certificate is available decides how painful updates are.
+- **How macOS attributes the helper's access.** Unverified. macOS charges a
+  file or Automation access to the "responsible" process, which for a child
+  process is normally whatever launchd started. So a helper that the Python
+  service merely spawns may be judged as Python. The plan starts with a
+  throwaway build that tries, under launchd: the helper as the job's own
+  program which then starts the service; the service spawning a helper that
+  disclaims its parent; and the helper as a second launchd job the service
+  talks to over a local socket. The first one that keeps the grant on the
+  helper alone and survives a service update is used. It also confirms that
+  an ad-hoc signed helper keeps its grants across reboots while unchanged.
 - **All of the owner's texts in Cloud SQL.** This is the point of the
   project, and it widens what a database compromise or an over-broad invoker
   grant exposes. Invokers of `inbox-api` are listed in Terraform one by one,
