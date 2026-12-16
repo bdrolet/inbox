@@ -1,0 +1,467 @@
+# Unified messages: iMessage and WhatsApp in inbox
+
+Date: 2026-12-15. Status: draft for the owner's approval.
+
+## Intent
+
+Inbox already owns email: it reads it, stores it and sends it. iMessage and
+WhatsApp are handled elsewhere, twice: the `people` repo imports snapshots of
+both into its own tables and runs the local servers that read and send them,
+and the `pipelines` repo runs a Mac worker that reads the conversations of
+people in its funnels and sends its approved drafts. A third repo,
+`job-search`, is about to start sending messages.
+
+The owner wants one place for messages. Inbox reads every iMessage and
+WhatsApp message, stores it, and serves one API to send, read and search
+across channels. Every other service uses that API and stops keeping its own
+copy.
+
+This document covers the inbox side only. It is the first of four projects:
+
+1. **Inbox** (this document): storage, the API and the Mac service.
+2. **Job-search**: sends through inbox, as the first client.
+3. **People**: drops its `imessage_*` and `whatsapp_*` tables, import scripts
+   and local iMessage server; its text-message skills use inbox.
+4. **Pipelines**: keeps drafts and approvals, calls inbox for messages and
+   sends, and reacts to inbox's events. Its Mac worker keeps LinkedIn only.
+
+Projects 2 to 4 get their own designs. This one has to leave them able to
+work; "What the clients need" below lists what that means.
+
+## Goals
+
+- Every iMessage and WhatsApp message on the owner's Mac, in both directions
+  and including group chats, is stored in inbox within about two minutes of
+  arriving.
+- One API to read conversations and messages, to search them by meaning, and
+  to send a message on a named channel (`imessage`, `whatsapp`, `email`).
+- An event is published when a message arrives or is sent, so a client can
+  react without polling.
+- A Mac service owned by inbox does the reading and the sending. It runs under
+  launchd all the time, and Full Disk Access is granted to its binary alone.
+- A send is never repeated when its outcome is unknown.
+
+## Non-goals
+
+- LinkedIn. It stays in the pipelines worker and the people repo's queue.
+- Triage of texts: no classification, no Outlook-style tags, no ntfy pushes,
+  no task creation. Messages are stored, searchable and announced, nothing
+  more.
+- Changes in job-search, people or pipelines. Their tables and workers keep
+  running until their own projects move them.
+- Storing sent email. Inbox stores inbound email only today
+  (`handlers/sent.py` stores nothing); unified read and search cover the
+  email that is stored. Closing that gap is a later change.
+- Uploading attachments. A message records that it has attachments and their
+  types; the files stay on the Mac.
+- Deciding whether a message should be sent. Approval is the caller's job.
+- Resolving people. Inbox knows handles (a phone number, an email address, a
+  WhatsApp id), never who they belong to; `people-api` owns that.
+
+## Anti-goals
+
+- A message sent twice, or sent after the caller cancelled it.
+- Message text or names in logs, metric labels or event payloads. Phone
+  numbers and addresses never appear in logs or metric labels; an event may
+  carry a handle (see "Events").
+- Text messages changing how email is classified.
+- A Mac service that needs Full Disk Access on a shared interpreter (the
+  Homebrew `node` or `python`). That was the reason the pipelines worker never
+  ran iMessage under launchd.
+
+## Constraints
+
+- Inbox's layering holds: `clients/` I/O only, `repo/` all SQL, `services/`
+  one concern each, `models/` pure types.
+- `inbox-api` is behind Cloud Run IAM. Callers present Google identity tokens.
+  Today the API never rejects a caller itself (`api/caller.py` only logs).
+- The database is Cloud SQL Postgres 16 with pgvector, database `app`. The
+  embedding model is `BAAI/bge-small-en-v1.5` (384 dimensions), loaded today
+  only in the `inbox-process` Cloud Function.
+- `message_embeddings.current_label` is set only by human feedback. The
+  classifier's neighbour query reads only rows where it is set
+  (`repo/embeddings.py::retrieve_neighbors`), so embeddings of text messages,
+  which never get a label, cannot reach the classifier.
+- The Mac must be awake for anything to be read or sent.
+- WhatsApp goes through the existing third-party bridge (a linked device kept
+  up by launchd agent `cloud.drolet.people.whatsapp-bridge`, store in
+  `~/.whatsapp-mcp/src/whatsapp-bridge/store/`, send API on
+  `127.0.0.1:18765`). This project uses it as it is; the people project
+  decides where its install script lives.
+- No personal data in the repo. Tests use invented people and handles.
+
+## Approaches considered
+
+For the Mac service, which is where Full Disk Access is solved:
+
+1. **Move the pipelines worker into inbox as it is.** Fastest, and the code is
+   proven. It does not solve Full Disk Access (it runs on the shared Homebrew
+   `node`), it still launches the people repo's iMessage server, and it puts a
+   TypeScript package in a Python repo.
+2. **A Python command-line service in inbox, shipped as its own signed
+   binary.** People's `chat.db` reader and Messages sender are already Python
+   and move into inbox. Packaged as a standalone executable run by launchd, so
+   Full Disk Access goes to that binary alone. The cost is rewriting the
+   worker's send bookkeeping in Python.
+3. **A tiny signed helper that only reads `chat.db`, plus a worker for the
+   rest.** Smallest footprint for the permission, but two programs to build,
+   install and keep in step.
+
+**The owner picked 2.** One program, in inbox's language, from code that
+already works. Whether macOS grants Full Disk Access to a packaged Python
+binary under launchd as cleanly as to a native one is unverified; the plan's
+first task is a throwaway build that proves it (see "Risks"). If it fails, the
+fallback is 3, with the same service around the helper.
+
+For how pipelines relates to inbox's storage, the owner picked: pipelines
+keeps drafts and approvals, asks inbox for messages, and subscribes to an
+inbox event for arrivals. That fixes what inbox's events must carry.
+
+## Decisions the owner made
+
+- Inbox stores all messages, not only those of people some client watches.
+- A command-line service on the Mac does the reading, on a 120-second pass.
+- Search is semantic.
+- Other services read, send and search through inbox, and their own storage
+  is removed (in their own projects).
+- The Mac service is built as approach 2.
+
+Everything below this line that is not one of those is the designer's call
+and is marked "(call)" where it is a real choice.
+
+## Design
+
+### Storage
+
+Texts go in the existing `messages` table (call). It was built for this: it
+has a `source` column and a `UNIQUE (source, external_id)` key, and the
+architecture doc planned other channels into it. `source` is the channel:
+`email` rows stay as they are, new rows are `imessage` or `whatsapp`.
+
+New columns on `messages`, all nullable so email rows are untouched:
+
+| Column | Meaning |
+|---|---|
+| `direction` | `in` or `out`. Null on existing email rows (all inbound). |
+| `conversation_id` | The conversation the message belongs to. |
+| `has_attachments` | True when the message carried files. |
+| `kind` | `text`, `reaction` (a tapback or emoji reaction), `system` (a group rename, someone joined). Null means `text`. |
+| `send_id` | The queued send this outbound message was matched to, if any. |
+| `ingested_at` | When inbox stored it. |
+
+`sender` holds the sender's handle (the owner's own for `out`), `body` the
+text, `received_at` the time the message was sent or received, `external_id`
+the channel's own id (the iMessage GUID, the WhatsApp message id), `raw` only
+non-text metadata (attachment types, edit and unsend marks), never a second
+copy of the text.
+
+New table `conversations`:
+
+| Column | Meaning |
+|---|---|
+| `id` | UUID. |
+| `source` | `imessage` or `whatsapp`. |
+| `external_id` | The chat's own id (chat GUID, chat JID). Unique with `source`. |
+| `kind` | `direct` or `group`. |
+| `name` | A group's name; null for a direct chat. |
+| `participants` | The other parties' handles, normalised (below). |
+| `last_message_at` | Kept current on ingest. |
+
+New table `sends` (the outbound queue; see "Sending").
+
+New table `agent_state`: one row per channel with the Mac service's latest
+heartbeat (`state`, `reason`, `sending`, `last_pass_at`, `detail`).
+
+**Handles are normalised once, on ingest**: phone numbers to E.164, email
+addresses lowercased, WhatsApp ids to the phone number when the bridge's
+`whatsmeow_lid_map` gives one (the pipelines worker does this today). A
+handle is stored as `tel:+15551234567` or `mailto:dana@example.com` (call),
+so a client can ask for a person's messages across channels with the same
+strings. Existing email rows keep their bare address in `sender`; queries
+match a `mailto:` handle against them, and the rows are not rewritten.
+
+**Every existing reader of `messages` is audited** for an implicit "this is
+email" assumption and given a `source = 'email'` filter where it has one:
+`repo/messages.py::search_messages` (the `/search` `db` mode),
+`scripts/bootstrap_labels.py`, and anything the audit finds. The email
+pipeline, sweep and classifier must behave exactly as before; a test proves
+the classifier's neighbours never include a text.
+
+### Semantic search
+
+Email search in inbox is not semantic today: `/search` is Outlook's keyword
+search or a substring match on stored mail, and embeddings serve only the
+classifier. So this is new for every channel.
+
+- Every stored text of kind `text` with a non-empty body gets a row in
+  `message_embeddings`, with `current_label` null forever.
+- A text on its own is often too short to mean anything ("yes", "see you
+  then"). The text embedded for a message is the message preceded by up to
+  the three messages before it in the same conversation, within 30 minutes,
+  each prefixed with `me:` or `them:` (call). The stored embedding is still
+  one row per message, and a hit is still one message.
+- Embedding runs off the request path. Ingest stores the rows and publishes
+  their ids for embedding, in batches, by the processor code that already
+  loads the model. `inbox-process` has a single Pub/Sub trigger on
+  `inbox-messages`, so the builder chooses between an attribute on that topic
+  (as `sentitems` is routed today) and a second function from the same source
+  on a new topic.
+- The classifier's neighbour query reads only labelled rows. With hundreds of
+  thousands of unlabelled text embeddings in the same index it would get slow
+  or return too few, so labelled rows get their own partial index and the
+  classifier's query is checked against it. A message is searchable by
+  keyword at once and by meaning within about a minute.
+- The query is embedded in `inbox-api`, which loads the model lazily on the
+  first search (the image already installs `sentence-transformers`). The
+  builder sizes the service's memory for it and may instead put query
+  embedding behind a small internal route on the function if the API's cold
+  start suffers; the API contract does not change either way.
+- Search covers stored email too, from the embeddings it already has.
+
+### API
+
+All under `inbox-api`, typed request and response models, behind Cloud Run
+IAM as today. Times are aware UTC. Lists page with `before`/`after` cursors
+on `received_at` and a `limit`.
+
+**Read**
+
+- `GET /conversations` — filter by `channel`, `handle`, `since`; newest
+  first. Each has its participants, kind, name, last message time and count.
+- `GET /conversations/{id}/messages` — a conversation's messages, newest
+  first.
+- `GET /messages` — messages with any of `handles` (repeatable), optionally
+  narrowed by `channels`, `direction`, `after`, `before`, and `include_groups`
+  (default false: only direct conversations). This is "everything between me
+  and this person" for a client that knows the person's handles.
+- `GET /messages/{id}` — one message with its conversation.
+- `GET /messages/handles` and `GET /messages/handles/{handle}` — per handle
+  and channel: message counts in and out, first and last message time. People
+  shows these counts on a person today from its own tables.
+
+**Search**
+
+- `POST /messages/search` — `{query, mode, channels, handles, after, before,
+  limit}`. `mode` is `semantic` (default), `keyword` (a case-insensitive
+  match on the text) or `hybrid` (both, merged). Each result is a message
+  with its conversation, a similarity score when semantic, and the two
+  messages either side of it as context.
+- The existing `POST /search` (Outlook's live search and the `db` mode) is
+  unchanged.
+
+**Send**
+
+- `POST /messages/send` — `{channel, to | conversation_id, text, subject,
+  idempotency_key, not_before, expires_at}`. `to` is a handle; `conversation_id` sends
+  into an existing conversation (the only way to send to a group).
+  `idempotency_key` is required: a repeat with the same key returns the first
+  send and queues nothing. Answers 202 with the send (`id`, `status`).
+  `expires_at` is optional and defaults to 24 hours after `not_before` (or
+  after the request) (call): a send not claimed by then becomes `expired`
+  and is never sent, so a text queued while the Mac was asleep for days does
+  not go out late.
+  - `imessage`, `whatsapp`: queued for the Mac service.
+  - `email`: sent at once through the existing Graph code as
+    `DEFAULT_FROM_ADDRESS`, `subject` required; the send row records the
+    outcome. An email send is never queued, so `not_before` or `expires_at`
+    on one is a 422 and cancelling one is a 409 (call): inbox has no
+    scheduler for deferred mail, and a client that wants a delay keeps its
+    own, as pipelines does with its undo window. Replies, drafts and attachments stay on the existing `/emails`
+    routes.
+- `GET /messages/sends/{id}` — status `queued`, `claimed`, `sent`, `failed`,
+  `unknown`, `cancelled` or `expired`, a short fixed `reason`, and `message_id` once the
+  sent message has been read back.
+- `DELETE /messages/sends/{id}` — cancels a send still `queued` (409 once
+  claimed).
+- `GET /messages/senders` — per channel, the Mac service's state: `ok`,
+  `paused`, `down` or `silent` (no heartbeat for 10 minutes), a reason,
+  whether sending is on, and how many sends are waiting.
+
+**Mac service routes** (`/agent/...`): `ingest`, `claim`, `report`, `touch`,
+`heartbeat`. These alone check the caller: the token's email must be the Mac
+service's own service account (call), because Cloud Run IAM cannot separate
+"may read messages" from "may claim sends" on one service.
+
+### Sending
+
+The `sends` table: `id`, `channel`, `to_handle` or `conversation_id`, `text`,
+`subject`, `idempotency_key` (unique), `requested_by` (the caller's identity
+from its token), `not_before`, `expires_at`, `status`, `reason`, `claim_token`,
+`claimed_at`, `sent_at`, `external_id`, `message_id`, timestamps.
+
+The life of a text send, carried over from the pipelines worker because it is
+what makes "never sent twice" true:
+
+1. The Mac service claims queued sends each pass (`claim`: at most a few per
+   channel, each with a fresh `claim_token`).
+2. It writes the claim to its local state file **before** handing the text to
+   the channel.
+3. It sends: iMessage through Messages with `osascript` (text passed as an
+   argument, never spliced into the script), then reads `chat.db` back to
+   confirm; WhatsApp through the bridge's local send API.
+4. It writes the outcome to its state file **before** reporting, then
+   reports `sent` (with the channel's message id), `failed` (a fixed reason)
+   or `unknown`.
+5. After a crash, recovery reports what the state file holds and never
+   re-sends. A claim with no report for 15 minutes is marked `unknown`
+   (`worker did not report`) by inbox; `touch` restarts that clock during a
+   slow send. `inbox-api` scales to zero, so this sweep and the expiry of
+   old queued sends run from a Cloud Scheduler job every 5 minutes.
+
+`unknown` is terminal. Nothing in inbox or the Mac service retries it; the
+caller decides, normally by asking its owner.
+
+Failure reasons are a fixed list (`conversation not found in Messages`, `no
+Automation permission`, `Messages not responding`, `bad recipient`, `empty
+message`, `bridge down`, `not handed to Messages`, ...), mapped from the
+channel's error. The raw error string is never stored or forwarded.
+
+When the reader later sees the outbound message, ingest matches it to its
+send by the channel's message id (or, when the channel gave none, by
+conversation, exact text and a 15-minute window; the WhatsApp bridge's send
+API returns no id, so WhatsApp always matches this way) and sets `send_id` on the
+message and `message_id` on the send.
+
+**Guards** (call): sending is off unless the Mac service runs with
+`INBOX_AGENT_SEND=1`, and a per-channel ceiling (default 30 sends in any
+rolling hour, `INBOX_AGENT_SEND_CEILING`). The ceiling is a rate limit, not a
+breaker: it is checked before claiming, so at the ceiling nothing more is
+claimed, the rest stay `queued` and go out as the hour rolls on, and the
+channel reads `paused`, `ceiling` until then. Nothing already claimed is
+affected. A large legitimate batch (pipelines' party invites) is slowed, not
+stopped; a runaway client is held to the ceiling and visible in `GET
+/messages/senders`. One API that any authorised service can use to text the
+owner's contacts needs a stop that does not depend on every client being
+correct.
+
+### Events
+
+A new topic `message-events` (call: not `email-events`, so tasks, schedule
+and people are not woken for every text). Ids and facts only, never text or
+a name. An event does carry the other party's handle (call): without it
+every subscriber would fetch every text the owner receives just to learn it
+is not about anyone it knows. The topic is private to the project, and
+`email-events` already carries sender addresses.
+
+| Event | When | Payload |
+|---|---|---|
+| `message_received` | An inbound message is stored. | `message_id`, `channel`, `conversation_id`, `conversation_kind`, `handle` (the sender), `occurred_at` |
+| `message_sent` | An outbound message is stored, whoever sent it. | the same, with `handle` the recipient for a direct chat, and `send_id` when it matched a queued send |
+| `message_send_finished` | A send reaches `sent`, `failed`, `unknown`, `cancelled` or `expired`. | `send_id`, `channel`, `status`, `reason`, `idempotency_key` |
+
+A subscriber fetches the text with `GET /messages/{id}`. Events are published
+only for messages ingested live; a backfill publishes none.
+
+### The Mac service
+
+A Python package in the inbox repo, `agent/` (call), with its own small
+dependency set (no torch, no database driver): it talks to inbox only through
+the API.
+
+- **Commands**: `inbox-agent run [--once] [--dry-run] [--channels ...]`,
+  `inbox-agent status`, `inbox-agent backfill --channel ...`, and an install
+  script in the style of `pipelines/scripts/install-worker.sh` (`--print`,
+  `--install`, `--uninstall`; launchd agent `cloud.drolet.inbox.agent`).
+- **A pass, every 120 seconds**: for each channel, read what is new since the
+  cursor, post it to `/agent/ingest` in batches, save the cursor; then claim
+  and send; then heartbeat. One lock file keeps it to one instance.
+- **iMessage**: reads `chat.db` read-only, never marks anything read. The
+  reading, the `attributedBody` decoding and the Messages sender are moved
+  from the people repo's `clients/imessage_local.py`,
+  `services/imessage_export.py`, `services/imessage_live.py` and
+  `clients/imessage_send.py`, with their tests. People keeps its copies until
+  its own project deletes them.
+- **WhatsApp**: reads the bridge's `messages.db` and `whatsapp.db` read-only,
+  sends through `127.0.0.1:18765`; a closed port is `down`, `bridge down`.
+  Carried over from `pipelines/client/packages/worker/src/channels/whatsapp.ts`.
+- **State**: `<config dir>/agent-state.json` with cursors and in-flight
+  sends, written before every send and every report.
+- **Auth**: an identity token for `inbox-api` as a dedicated service account,
+  `inbox-agent@`, from a key file readable only by the owner (call: launchd
+  has no interactive `gcloud` session to borrow). Terraform creates the
+  account, lets it invoke `inbox-api`, and nothing else.
+- **Packaging**: a single-file executable (PyInstaller or equivalent), code
+  signed, installed outside the repo checkout so a rebuild is a deliberate
+  step. Full Disk Access and Automation (for Messages) are granted to it
+  once, by hand; the runbook says how.
+- **Logs**: JSON lines of ids, counts and outcome words.
+- **Tests** use a temporary SQLite `chat.db` and bridge store, a fake API and
+  a fake `osascript`; a guard refuses the real ones under test, as the
+  pipelines worker's does.
+
+### Backfill
+
+- **iMessage**: `inbox-agent backfill --channel imessage` reads all of
+  `chat.db` from the start, through the same ingest route with `backfill:
+  true` (stored and embedded, no events).
+- **WhatsApp**: the bridge only has what WhatsApp synced to the linked
+  device. The full history is in the WhatsApp Mac app's own database, which
+  the people repo imports today (`clients/whatsapp_local.py`,
+  `services/whatsapp_export.py`). The backfill reads that database with
+  people's code, moved as the iMessage code is (call). A message present in
+  both sources must be one row: the builder verifies that the two carry the
+  same WhatsApp message id and keys on it; if they do not, the fallback is
+  the rule the pipelines migration used (same conversation, direction and
+  normalised text within two minutes).
+- Backfills are repeatable; a second run stores nothing new.
+
+### What the clients need
+
+Not built here, but the API above is shaped by it:
+
+- **Job-search**: `POST /messages/send` with an idempotency key, `GET
+  /messages/sends/{id}`.
+- **People**: the read and search routes for its text-message skills, send
+  for `staging-text-message`, and the per-handle counts.
+- **Pipelines**: `message_received` and `message_sent` with the handle, so it
+  can tell whether the message concerns someone in a funnel without a fetch;
+  `GET /messages?handles=` for the history its writer and its screens show;
+  send with an idempotency key, cancel for its undo, `message_send_finished`
+  and `send_id` on the read-back so it can mark its draft sent; `GET
+  /messages/senders` for its `sender:<channel>` queue items.
+
+### Observability
+
+`inbox.*` instruments for messages ingested (by channel and direction), sends
+by outcome, embed lag, and the Mac service's last pass age. Labels are
+channels, directions, outcomes and fixed reasons only.
+
+### Rollout
+
+1. Schema, API and the embed route deploy with nothing calling them.
+2. The Mac service runs read-only (`INBOX_AGENT_SEND` unset) beside the
+   pipelines worker. Both read; nothing is double-sent because inbox has no
+   sends queued.
+3. Backfill.
+4. Sending is turned on when the first client (job-search) is ready.
+
+Running beside the pipelines worker is safe for reading. For sending, the two
+never send the same message: each sends only what its own service queued.
+
+## Risks
+
+- **Full Disk Access for a packaged Python binary.** Unverified. The plan
+  starts with a throwaway build that reads one row of `chat.db` under
+  launchd. Also to learn there: whether the grant survives a rebuild. With an
+  ad-hoc signature macOS ties the grant to the exact build; with a Developer
+  ID certificate it follows the signer. The owner's answer on which
+  certificate is available decides how painful updates are.
+- **All of the owner's texts in Cloud SQL.** This is the point of the
+  project, and it widens what a database compromise or an over-broad invoker
+  grant exposes. Invokers of `inbox-api` are listed in Terraform one by one,
+  as now.
+- **Embedding volume.** A full history may be several hundred thousand
+  messages. The embed route works in batches and the backfill can run for
+  hours without blocking live reads.
+- **WhatsApp ids across the two sources** (above).
+
+## Left to the builder
+
+- Exact column types, indexes and the migration.
+- Batch sizes, the claim limit per pass, timeouts.
+- How edits and unsends of an iMessage update a stored row.
+- Whether `hybrid` search merges by rank or by score.
+- The module split inside `agent/`.
+- The runbook (`docs/runbooks/agent.md`): install, grant the permissions,
+  backfill, turn sending on, what each sender state means.
+- Updating `CLAUDE.md` and `README.md`, which today say inbox owns mail only.
