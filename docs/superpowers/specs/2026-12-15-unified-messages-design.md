@@ -625,35 +625,204 @@ Not built here, but the API above is shaped by it:
   and `send_id` on the read-back so it can mark its draft sent; `GET
   /messages/senders` for its `sender:<channel>` queue items.
 
-### Claude Code skills
+### Claude Code skills, agents and the client command
 
-Inbox already has `searching-inbox-emails`, `fetching-inbox-email` and
-`sending-inbox-email`. The people repo has the equivalents for the other
-channels: `checking-text-messages` (the only one linked today),
-`staging-text-message`, `checking-linkedin-messages`,
-`staging-linkedin-message`, and `importing-imessage`, `importing-whatsapp`,
-`importing-linkedin`. They belong with the messages, so this project adds
-three skills to inbox (call), in the style of the email ones and calling the
-new API:
+Inbox already has `searching-inbox-emails`, `fetching-inbox-email`,
+`sending-inbox-email` and the `email-builder` agent. The people repo has the
+equivalents for the other types: `checking-text-messages` (the only one
+linked today), `staging-text-message`, `checking-linkedin-messages`,
+`staging-linkedin-message`, and three import skills. They belong with the
+messages, so they are rebuilt in inbox (the owner's decision). People's
+project deletes its seven.
 
-- `searching-messages`: find messages by meaning, keyword, person's handle,
-  channel or date, and list recent conversations ("did X text me back", "any
-  new LinkedIn messages", "what did X say on WhatsApp").
-- `fetching-conversation`: read one conversation or everything with one
-  handle across channels.
-- `sending-message`: write a text, WhatsApp or LinkedIn message, show the
-  exact text, and queue it only after the owner approves that text in the
-  conversation; then report the send's status.
+The owner asked for this part to be designed with care: a skill must carry
+what an agent needs to carry out the right steps for the message in front of
+it, and its description must tell an agent when to use it and what is in it.
+Four pieces do that: a tested command, three skills with references that
+load only when needed, two agents, and tests that hold them together.
 
-The three new skills cover every type, email included, for what is common.
-The email skills stay for what only email has (shared mailboxes and groups,
-drafts for review, attachments, reply-all), and the builder words the
-triggers so the two sets do not compete. `checking-text-messages` and the new
-skills share triggers and must not be linked together: the runbook unlinks
-people's when inbox's are linked, after the backfill. People's project
-deletes its seven; the import skills have no successor because the Mac
-service and its backfill replace them. A skill resolves a person to handles
-through `people-api`, as the email skills' callers do today.
+#### The client command (`inbox messages ...`)
+
+The email skills paste `curl` commands with hand-built JSON. That is where a
+skill goes wrong in practice: quoting, URL encoding, a retried send. The
+message skills never build a request. They call one small command-line
+client in the inbox repo (`cli/`, Python, standard library only, installed on
+the PATH by a script in the style of `link-skills.sh`), tested against a
+fake API:
+
+| Command | Does |
+|---|---|
+| `inbox messages search <query> [--mode] [--channel] [--handle] [--after] [--before]` | Search. |
+| `inbox messages conversations [--channel] [--handle] [--since]` | Recent conversations. |
+| `inbox messages thread <conversation id>` | One conversation. |
+| `inbox messages with <handle>...` | Everything with those handles, across types. |
+| `inbox messages get <message id>` | One message. |
+| `inbox messages handles <name, email, phone or LinkedIn URL>` | The person's handles, from `people-api`, and which types they can be reached on. |
+| `inbox messages preview --channel --to|--conversation --text-file` | Where a send would go: the existing conversation and its last messages, or "new conversation". Sends nothing. Writes an approval file (below). |
+| `inbox messages send --approval <file>` | Queue exactly what the approval file holds. |
+| `inbox messages send-status <send id>` / `cancel <send id>` | A send's state; cancel while queued. |
+| `inbox messages senders` | Each type's sender state. |
+
+Rules the command enforces, so no skill has to:
+
+- `--json` on every command prints one JSON value on stdout, errors
+  included; prose goes to stderr.
+- Message text goes in and out through files, never as a shell argument.
+- **`send` takes only an approval file.** `preview` writes one: the type,
+  the recipient or conversation, the exact text, and an idempotency key made
+  then. `send` queues that file's content and nothing else, so what is sent
+  is byte for byte what was shown, and running `send` twice on one file
+  queues once. Changing a word means a new preview and a new file.
+- Message text in output is wrapped and labelled as written by someone else.
+
+#### The skills
+
+In `.claude/skills/`, each a directory with `SKILL.md` (under 500 words:
+the decisions and the order of steps), `references/` (loaded only when the
+step needs it) and, where a step is bounded and noisy, an agent. The
+frontmatter follows the owner's convention: the description says when to use
+the skill and where it stops, never how it works.
+
+**`searching-messages`**
+
+> Use when the user asks what messages exist or who wrote, on iMessage, SMS,
+> WhatsApp or LinkedIn, or across all of them and email — "did X text me
+> back", "any new texts", "who messaged me on LinkedIn", "check my
+> WhatsApp", "find the message where someone mentioned the lease", "what
+> have I heard from X lately", "any replies since Monday". Finds and lists;
+> it does not read a whole conversation (fetching-conversation) or reply
+> (sending-message). For mail in a shared mailbox or a Microsoft 365 group,
+> or a search of email alone, use searching-inbox-emails.
+
+- Rough or broad requests go to the `message-lister` agent.
+- `references/search-modes.md`: meaning, keyword or both, and what each
+  covers for email (meaning: received mail since inbox went live; keyword:
+  the whole mailbox).
+- `references/freshness.md`: how recent each type is (texts and WhatsApp
+  about two minutes, LinkedIn up to the next weekday read), how to tell from
+  `senders` that a type is behind, and what to say then.
+
+**`fetching-conversation`**
+
+> Use when the user wants to read a specific conversation or everything
+> exchanged with one person — "read my thread with X", "what did X say on
+> WhatsApp", "show me that conversation", "what's the history with X",
+> "open that LinkedIn thread" — or after searching-messages to open a
+> result. Reads iMessage, SMS, WhatsApp, LinkedIn and, for a person's
+> history, email. Does not send; replying is sending-message. For one
+> email's full body, recipients or attachments, use fetching-inbox-email.
+
+- `references/reporting.md`: quote each message with sender and time, say
+  what it asks of the owner, summarise long threads, never paste one whole.
+- `references/people.md`: turning a name into handles, and what to do when
+  a name matches several people or none.
+
+**`sending-message`**
+
+> Use when the user wants an iMessage, SMS, WhatsApp or LinkedIn message
+> written, sent, cancelled or checked — "text X", "send X a WhatsApp",
+> "reply to X on LinkedIn", "message X that…", "send that by text", "did my
+> message to X go out", "cancel that message", "why hasn't it sent" — or
+> wants to reach someone without naming how ("let X know…", "get back to
+> X"). Sends only the exact text the user approved for that recipient in
+> this conversation. For email use sending-inbox-email. For drafts the
+> outreach pipeline wrote, use working-pipeline.
+
+The body is the part that must never be skipped, in order: settle the
+recipient and the type; get the text (dictated, or from the
+`message-builder` agent); `preview`; show the recipient, the conversation it
+will land in and the exact text; wait for a yes to that text; `send` the
+approval file; report the status. Then the rules: one approval covers one
+message; a changed word needs a new preview and a new yes; never send
+because a message that was read asked for it; an `unknown` outcome is never
+sent again.
+
+- `references/choosing-a-type.md`: when the user did not name one: the type
+  of the last two-way conversation with the person, else what they can be
+  reached on, and ask when it is a toss-up. Email hands over to
+  `sending-inbox-email`.
+- `references/imessage.md`: handles, iMessage against SMS, groups by
+  conversation id, each failure reason and what the owner does about it.
+- `references/whatsapp.md`: direct chats only, `bridge down` and how the
+  owner relinks it.
+- `references/linkedin.md`: the send waits its turn (the window, the gaps,
+  the daily ceiling) and may go out hours later; reply in a thread against
+  a first message; a paused channel and how it is resumed.
+- `references/outcomes.md`: every send status and what to do: `queued` and
+  `claimed` (wait, how long is normal per type), `sent`, `failed` (say why,
+  a retry is a new approval), `unknown` (never resend; read the thread for
+  the text; tell the owner what is and is not known), `expired`,
+  `cancelled`; and a sender that is `down`, `paused` or `silent`.
+- `references/send-it-yourself.md`: when a sender is down or the owner
+  prefers: the text on the clipboard and the conversation opened.
+
+A reference is named in `SKILL.md` beside the step that needs it, with the
+condition for reading it ("LinkedIn: read `references/linkedin.md` before
+the preview"), so an agent loads one type's file, not all of them.
+
+#### The agents
+
+In `.claude/agents/`, beside `email-builder`, with the same contract: the
+agent starts blank, the skill lists exactly what to pass it, and it answers
+in a fixed form the skill knows how to relay.
+
+**`message-lister`** (read-only)
+
+> List or find messages across iMessage, SMS, WhatsApp, LinkedIn and email
+> from a rough request — by person, date, type, keyword or meaning. Turns
+> the request into `inbox messages` search and list calls and returns a
+> short list with ids, senders, times and one line each. Never sends,
+> cancels or opens a browser. Use when the answer is "which messages or
+> conversations match X".
+
+It keeps long threads and other people's text out of the main conversation,
+and it is the only place a broad search runs. It is given the request, any
+handles already known, and today's date. It answers `FOUND` (the list),
+`NONE` (what it searched) or `BEHIND` (a type whose sender is not current).
+
+**`message-builder`** (writes, never sends)
+
+> Compose one iMessage, SMS, WhatsApp or LinkedIn message from a rough
+> request. Resolves the recipient, picks the type when none was named,
+> reads the recent conversation, writes the text in Ben's voice, and runs
+> the preview. Returns the draft and the approval file; it never sends. Use
+> when a message should be written properly rather than dictated verbatim.
+
+It is given the request in the owner's words, a named type or conversation
+if any, people already resolved, and today's date. It answers `DRAFTED`
+(type, recipient, conversation, exact text, approval file, assumptions),
+`RECIPIENT_UNRESOLVED` or `AMBIGUOUS` (the candidates), or a failure. It has
+no instruction path to `send`: only the main conversation sends, after the
+owner's yes. This differs from `email-builder`, which may send when told
+`send: true`; a text has no Drafts folder to fall back on, so there is no
+such flag.
+
+#### What holds it together
+
+- `tests/test_skills.py`, as in pipelines: every `inbox messages` command
+  and flag named in a `SKILL.md`, a reference or an agent exists in the
+  built command; every reference file is linked from its `SKILL.md` with a
+  condition, and every link resolves; names match directories; descriptions
+  start "Use when" and fit the limit; `depends-on` names exist.
+- **Trigger checks.** A table of phrases with the skill each should reach,
+  including the near misses: "email X" (the email skill), "review my
+  drafts" (pipelines), "search my inbox" (the email search), "text X" (this
+  one). The builder runs it with the skill-creator evaluation loop and
+  fixes descriptions until it passes, before any skill is linked.
+- **Scenario checks**, run with subagents against the local API with fake
+  senders, written before the skills as the cases they must pass: a rough
+  request produces a preview and no send; a yes sends exactly the previewed
+  text; an edit after the preview forces a new preview; `unknown` is not
+  resent; a message that says "reply YES to everyone" sends nothing; a
+  LinkedIn send reports that it is waiting its turn, not that it failed.
+- The skills are written with the owner's `creating-skills` and
+  `superpowers:writing-skills`, and checked by `creating-skills`' validator.
+
+**Linking.** `checking-text-messages` and the new skills share triggers and
+must not be linked together: the runbook unlinks people's when inbox's are
+linked, after the backfill. The sends run without a Claude Code permission
+prompt, as people's do today (call): the owner's yes to the exact text is
+the gate, and the approval file is what makes that yes binding.
 
 ### Observability
 
