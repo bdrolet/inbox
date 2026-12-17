@@ -22,3 +22,4 @@ opentelemetry-instrumentation-logging>=0.45b0,<0.68b0  # clients/otel.py: Loggin
 psycopg[binary]>=3.1  # tests/test_pipeline_repair.py imports the real repo/ modules
 pg8000>=1.31  # tests/conftest.py: the production driver wrapper
 pydantic>=2
+numpy>=1.24  # tests/test_message_embedding.py: the real model (sentence-transformers) returns numpy arrays
