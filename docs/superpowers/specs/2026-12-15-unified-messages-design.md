@@ -1,4 +1,4 @@
-# Unified messages: iMessage and WhatsApp in inbox
+# Unified messages: iMessage, WhatsApp and LinkedIn in inbox
 
 Date: 2026-12-15. Status: draft for the owner's approval.
 
@@ -11,8 +11,12 @@ and the `pipelines` repo runs a Mac worker that reads the conversations of
 people in its funnels and sends its approved drafts. A third repo,
 `job-search`, is about to start sending messages.
 
-The owner wants one place for messages. Inbox reads every iMessage and
-WhatsApp message, stores it, and serves one API to send, read and search
+LinkedIn messages are split the same way: people holds a snapshot from
+LinkedIn's data export and runs the paced send queue, and the pipelines
+worker reads threads through a signed-in headless browser.
+
+The owner wants one place for messages. Inbox reads every iMessage, WhatsApp
+and LinkedIn message, stores it, and serves one API to send, read and search
 across channels. Every other service uses that API and stops keeping its own
 copy.
 
@@ -20,10 +24,13 @@ This document covers the inbox side only. It is the first of four projects:
 
 1. **Inbox** (this document): storage, the API and the Mac service.
 2. **Job-search**: sends through inbox, as the first client.
-3. **People**: drops its `imessage_*` and `whatsapp_*` tables, import scripts
-   and local iMessage server; its text-message skills use inbox.
+3. **People**: drops its `imessage_*`, `whatsapp_*` and `linkedin_messages`
+   tables, import scripts, local iMessage server and LinkedIn send queue
+   (`linkedin_outbox`, `scripts/linkedin_sender.py`); its message skills use
+   inbox.
 4. **Pipelines**: keeps drafts and approvals, calls inbox for messages and
-   sends, and reacts to inbox's events. Its Mac worker keeps LinkedIn only.
+   sends, and reacts to inbox's events. Its Mac worker keeps only the reading
+   of LinkedIn profiles for research.
 
 Projects 2 to 4 get their own designs. This one has to leave them able to
 work; "What the clients need" below lists what that means.
@@ -33,8 +40,11 @@ work; "What the clients need" below lists what that means.
 - Every iMessage and WhatsApp message on the owner's Mac, in both directions
   and including group chats, is stored in inbox within about two minutes of
   arriving.
+- Every LinkedIn conversation with news is read and stored, at the pace
+  LinkedIn tolerates (see "LinkedIn"), which is slower than two minutes.
 - One API to read conversations and messages, to search them by meaning, and
-  to send a message on a named channel (`imessage`, `whatsapp`, `email`).
+  to send a message on a named channel (`imessage`, `whatsapp`, `linkedin`,
+  `email`).
 - An event is published when a message arrives or is sent, so a client can
   react without polling.
 - A Mac service owned by inbox does the reading and the sending. It runs under
@@ -44,7 +54,9 @@ work; "What the clients need" below lists what that means.
 
 ## Non-goals
 
-- LinkedIn. It stays in the pipelines worker and the people repo's queue.
+- Reading LinkedIn profiles. That is research, not a message; it stays in
+  the pipelines worker and shares the one signed-in browser.
+- LinkedIn connections and recommendations, which people also imports.
 - Triage of texts: no classification, no Outlook-style tags, no ntfy pushes,
   no task creation. Messages are stored, searchable and announced, nothing
   more.
@@ -124,6 +136,7 @@ inbox event for arrivals. That fixes what inbox's events must carry.
 ## Decisions the owner made
 
 - Inbox stores all messages, not only those of people some client watches.
+- LinkedIn is a channel from the start, alongside iMessage and WhatsApp.
 - A command-line service on the Mac does the reading, on a 120-second pass.
 - Search is semantic.
 - Other services read, send and search through inbox, and their own storage
@@ -142,7 +155,8 @@ and is marked "(call)" where it is a real choice.
 Texts go in the existing `messages` table (call). It was built for this: it
 has a `source` column and a `UNIQUE (source, external_id)` key, and the
 architecture doc planned other channels into it. `source` is the channel:
-`email` rows stay as they are, new rows are `imessage` or `whatsapp`.
+`email` rows stay as they are, new rows are `imessage`, `whatsapp` or
+`linkedin`.
 
 New columns on `messages`, all nullable so email rows are untouched:
 
@@ -166,7 +180,7 @@ New table `conversations`:
 | Column | Meaning |
 |---|---|
 | `id` | UUID. |
-| `source` | `imessage` or `whatsapp`. |
+| `source` | `imessage`, `whatsapp` or `linkedin`. |
 | `external_id` | The chat's own id (chat GUID, chat JID). Unique with `source`. |
 | `kind` | `direct` or `group`. |
 | `name` | A group's name; null for a direct chat. |
@@ -181,7 +195,8 @@ heartbeat (`state`, `reason`, `sending`, `last_pass_at`, `detail`).
 **Handles are normalised once, on ingest**: phone numbers to E.164, email
 addresses lowercased, WhatsApp ids to the phone number when the bridge's
 `whatsmeow_lid_map` gives one (the pipelines worker does this today). A
-handle is stored as `tel:+15551234567` or `mailto:dana@example.com` (call),
+handle is stored as `tel:+15551234567`, `mailto:dana@example.com` or
+`linkedin:dana-okafor` (the profile's slug) (call),
 so a client can ask for a person's messages across channels with the same
 strings. Existing email rows keep their bare address in `sender`; queries
 match a `mailto:` handle against them, and the rows are not rewritten.
@@ -266,7 +281,7 @@ on `received_at` and a `limit`.
   after the request) (call): a send not claimed by then becomes `expired`
   and is never sent, so a text queued while the Mac was asleep for days does
   not go out late.
-  - `imessage`, `whatsapp`: queued for the Mac service.
+  - `imessage`, `whatsapp`, `linkedin`: queued for the Mac service.
   - `email`: sent at once through the existing Graph code as
     `DEFAULT_FROM_ADDRESS`, `subject` required; the send row records the
     outcome. An email send is never queued, so `not_before` or `expires_at`
@@ -340,6 +355,68 @@ stopped; a runaway client is held to the ceiling and visible in `GET
 owner's contacts needs a stop that does not depend on every client being
 correct.
 
+### LinkedIn
+
+LinkedIn has no local database and no message ids. Everything goes through
+one signed-in headless browser (the third-party `mcp-server-linkedin`, pinned,
+run as a shared daemon with its session in `~/.linkedin-mcp/`), and LinkedIn
+restricts accounts that look automated. So this channel differs from the
+other two in four ways.
+
+**Reading is paced, and parsed by a model.** Carried over from the pipelines
+worker (`channels/linkedin.ts`) and service (`services/ai/linkedin_extract.py`,
+`services/worker.py::linkedin_inbox`, `linkedin_thread`):
+
+- At most one read per interval (default 30 minutes), weekdays 08:00 to 19:00
+  Pacific only.
+- A read fetches the inbox list (which marks nothing read) and posts its page
+  text to inbox. Inbox extracts the conversations and answers which ones have
+  news: a latest message it has not stored. This is every conversation, not
+  only people a client watches (the owner's decision), so it includes
+  recruiters and sales messages.
+- The Mac service opens at most 5 of those threads per read (call: today's
+  number), newest first, and posts each one's page text. The rest wait for
+  the next read. Inbox extracts the messages with Claude Haiku and stores
+  them; each call is counted (tokens, cost), never its text.
+- With no message ids, a LinkedIn message is a duplicate of a stored one in
+  the same conversation with the same direction and normalised text on the
+  same owner-local day. This is the pipelines migration's rule.
+- `auth_required` or `browser_unavailable` is `down`; `rate_limited` and
+  `browser_busy` end the read and the channel reads `paused` until the next.
+
+**Sending is paced by LinkedIn's rules, not the hourly ceiling.** People's
+queue rules move into inbox unchanged (`services/linkedin_pacing.py`,
+`linkedin_result.py`, `linkedin_outbox.py`): one send per pass at most,
+weekdays 08:00 to 19:00 Pacific, a random gap of 3 to 8 minutes, at most 50 a
+day and 250 a week, ramping from 30 a day over the first 14 days. A queued
+LinkedIn send therefore waits for its turn, and `expires_at` for this channel
+defaults to 7 days (call), not 24 hours, since a send queued on Friday
+evening legitimately goes out on Monday. A send with a `conversation_id`
+replies in that thread; one with a handle sends to the profile and, when
+LinkedIn cannot resolve the recipient and exactly one thread exists, replies
+there once, as people's sender does. The result mapping never retries an
+unknown outcome, and a result that suggests the account is in trouble pauses
+the channel until the owner resumes it: `inbox-agent resume linkedin`.
+
+**There must be exactly one LinkedIn sender.** Two pacers would together
+exceed the limits. Until the people project retires
+`cloud.drolet.people.linkedin-sender`, inbox's LinkedIn sending stays off
+(`INBOX_AGENT_SEND_LINKEDIN` unset) and LinkedIn messages keep going through
+people's queue. Turning inbox's on and people's off is one step in the
+people project's runbook. Reading has no such conflict with pipelines'
+worker beyond sharing the browser, which the daemon already serialises; the
+pipelines worker's own LinkedIn reading is switched off when inbox's is
+switched on, so the inbox list is not fetched twice.
+
+**History comes from LinkedIn's data export.** The browser cannot page back
+through years of threads safely. `inbox-agent backfill --channel linkedin
+--export <dir or zip>` parses the export with people's code
+(`services/linkedin_export.py`, the messages part only) and ingests it with
+`backfill: true`. The owner requests a fresh export from LinkedIn first.
+
+The pinned server version moves with people's and pipelines' pins while they
+still use it; a test checks they match, as people's does today.
+
 ### Events
 
 A new topic `message-events` (call: not `email-events`, so tasks, schedule
@@ -404,6 +481,8 @@ shared interpreter is ever granted anything.
   People keeps its copies until its own project deletes them. When a grant is
   missing the channel reads `down` with a fixed reason (`no Full Disk
   Access`, `no Automation permission`).
+- **LinkedIn**: see "LinkedIn" above. It needs no permission from the
+  helper.
 - **WhatsApp**: reads the bridge's `messages.db` and `whatsapp.db` read-only,
   sends through `127.0.0.1:18765`; a closed port is `down`, `bridge down`.
   Carried over from `pipelines/client/packages/worker/src/channels/whatsapp.ts`.
@@ -463,7 +542,11 @@ channels, directions, outcomes and fixed reasons only.
    pipelines worker. Both read; nothing is double-sent because inbox has no
    sends queued.
 3. Backfill.
-4. Sending is turned on when the first client (job-search) is ready.
+4. Sending is turned on for iMessage and WhatsApp when the first client
+   (job-search) is ready.
+5. LinkedIn reading is turned on, and the pipelines worker's turned off, once
+   iMessage and WhatsApp have run cleanly for a few days. LinkedIn sending
+   waits for the people project (above).
 
 Running beside the pipelines worker is safe for reading. For sending, the two
 never send the same message: each sends only what its own service queued.
@@ -484,6 +567,13 @@ never send the same message: each sends only what its own service queued.
   project, and it widens what a database compromise or an over-broad invoker
   grant exposes. Invokers of `inbox-api` are listed in Terraform one by one,
   as now.
+- **LinkedIn restricting the account.** Reading every conversation opens
+  more pages than reading only pipeline people. The caps above are today's,
+  which have been safe; the builder does not raise them, and the read backs
+  off for a day after `rate_limited`.
+- **Claude in the ingest path for LinkedIn.** The extraction needs the
+  Anthropic key where it runs; today only the processor function has it. The
+  builder runs extraction there or gives `inbox-api` the secret.
 - **Embedding volume.** A full history may be several hundred thousand
   messages. The embed route works in batches and the backfill can run for
   hours without blocking live reads.
