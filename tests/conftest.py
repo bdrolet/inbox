@@ -4,6 +4,11 @@ from urllib.parse import unquote, urlparse
 
 import pytest
 
+# Tests never export telemetry. Importing api.main runs otel.setup_telemetry, and the Graph
+# client's load_dotenv (imported through api.routers) would otherwise read a developer's
+# .env endpoint; load_dotenv never overrides a variable already set, even to "".
+os.environ["GRAFANA_OTLP_ENDPOINT"] = ""
+
 # Imported here, at conftest load and before any test module is collected, because several
 # test modules install a fake `clients.db` in sys.modules with setdefault; the fixture needs
 # the real wrapper (`_Pg8000Conn`).
