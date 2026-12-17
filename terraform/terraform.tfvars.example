@@ -23,3 +23,7 @@ people_api_url = "https://people-api.example.com"
 
 # GitHub Actions deployer service account (GCP_DEPLOYER_SA secret)
 deployer_sa = "inbox-deployer@bens-project-462804.iam.gserviceaccount.com"
+
+# Identities beyond api_invoker_users that may read / send messages through inbox-api
+messages_readers = []
+messages_senders = []
