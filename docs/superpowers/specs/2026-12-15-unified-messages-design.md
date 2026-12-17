@@ -168,6 +168,10 @@ inbox event for arrivals. That fixes what inbox's events must carry.
 - The Mac service is a Python service with a small native helper that holds
   the permissions (approach 3).
 - The send ceiling is 50 per channel in any rolling hour.
+- Events carry the message text, cover email and reactions, and a failed
+  publish gets no republish job.
+- The new routes check the caller against lists of who may read and who may
+  send.
 
 Everything below this line that is not one of those is the designer's call
 and is marked "(call)" where it is a real choice.
@@ -389,7 +393,7 @@ every route, which was fine when the routes were email search and send.
 With these routes, an invoker could read every text and send as the owner.
 So the new routes check the caller's identity (the token's email, which
 Cloud Run has already verified) against three lists set in Terraform
-(call): who may read messages, who may send, and the Mac service's own
+(the owner's decision): who may read messages, who may send, and the Mac service's own
 account for `/agent/...`. A caller on none of them gets a 403. The existing
 email routes keep today's behaviour.
 
