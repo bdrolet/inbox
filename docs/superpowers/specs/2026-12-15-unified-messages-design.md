@@ -529,6 +529,33 @@ Not built here, but the API above is shaped by it:
   and `send_id` on the read-back so it can mark its draft sent; `GET
   /messages/senders` for its `sender:<channel>` queue items.
 
+### Claude Code skills
+
+Inbox already has `searching-inbox-emails`, `fetching-inbox-email` and
+`sending-inbox-email`. The people repo has the equivalents for the other
+channels: `checking-text-messages` (the only one linked today),
+`staging-text-message`, `checking-linkedin-messages`,
+`staging-linkedin-message`, and `importing-imessage`, `importing-whatsapp`,
+`importing-linkedin`. They belong with the messages, so this project adds
+three skills to inbox (call), in the style of the email ones and calling the
+new API:
+
+- `searching-messages`: find messages by meaning, keyword, person's handle,
+  channel or date, and list recent conversations ("did X text me back", "any
+  new LinkedIn messages", "what did X say on WhatsApp").
+- `fetching-conversation`: read one conversation or everything with one
+  handle across channels.
+- `sending-message`: write a text, WhatsApp or LinkedIn message, show the
+  exact text, and queue it only after the owner approves that text in the
+  conversation; then report the send's status.
+
+The email skills stay as they are. `checking-text-messages` and the new
+skills share triggers and must not be linked together: the runbook unlinks
+people's when inbox's are linked, after the backfill. People's project
+deletes its seven; the import skills have no successor because the Mac
+service and its backfill replace them. A skill resolves a person to handles
+through `people-api`, as the email skills' callers do today.
+
 ### Observability
 
 `inbox.*` instruments for messages ingested (by channel and direction), sends
