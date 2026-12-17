@@ -2,17 +2,40 @@ import logging
 import os
 
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+# OpenTelemetry 1.46 made the logs signal public: `opentelemetry._logs`,
+# `opentelemetry.sdk._logs` and the HTTP `_log_exporter` became deprecated
+# aliases of `opentelemetry.logs`, `opentelemetry.sdk.logs` and `log_exporter`,
+# and `LoggingHandler` left the SDK for opentelemetry-instrumentation-logging.
+# Import from the new homes first and fall back to the old ones, so the
+# versions the requirements allow (>=1.24,<1.47) all work.
+try:
+    from opentelemetry.logs import set_logger_provider
+except ImportError:  # < 1.46
+    from opentelemetry._logs import set_logger_provider
+try:
+    from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+except ImportError:  # < 1.46
+    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+except ImportError:  # < 1.46
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+try:
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
+except ImportError:  # an instrumentation-logging release older than its handler module
+    from opentelemetry.sdk._logs import (  # type: ignore[attr-defined,assignment,no-redef]
+        LoggingHandler,
+    )
 
 logger = logging.getLogger(__name__)
 
