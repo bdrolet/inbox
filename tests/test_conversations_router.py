@@ -62,3 +62,22 @@ def test_conversation_404(client):  # noqa: F811
     assert client.get(f"/conversations/{missing}/messages").status_code == 404
     r = client.get("/conversations/ec_QUJD")
     assert (r.status_code, r.json()["detail"]) == (422, "email is not served by this route yet")
+
+
+def test_bad_cursor_id_is_422(client, db):  # noqa: F811
+    cid = factories.conversation(db)
+    for url in ("/conversations", f"/conversations/{cid}/messages"):
+        r = client.get(url, params={"before": "2026-12-01T09:00:00Z~garbage"})
+        assert (r.status_code, r.json()["detail"]) == (422, "bad before"), url
+
+
+def test_empty_conversation_last_on_full_page_has_no_next_before(client, db):  # noqa: F811
+    from repo import conversations
+
+    full = factories.conversation(db)
+    conversations.touch_last_message(db, full, T0)
+    factories.conversation(db)  # no messages: last_message_at is NULL
+    r = client.get("/conversations?limit=2")
+    assert r.status_code == 200
+    assert len(r.json()["conversations"]) == 2
+    assert r.json()["next_before"] is None

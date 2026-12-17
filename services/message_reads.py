@@ -5,6 +5,7 @@ Errors are fixed strings naming the rule; a handle, a text or a query string is
 never echoed or logged.
 """
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -54,9 +55,12 @@ def _before(value: str | None) -> tuple[datetime, str | None] | None:
     if value is None:
         return None
     try:
-        return cursors.parse(value)
+        at, last_id = cursors.parse(value)
+        if last_id is not None:
+            uuid.UUID(last_id)
     except ValueError:
         raise Unprocessable("bad before") from None
+    return at, last_id
 
 
 def _stored_id(id: str) -> str:
@@ -73,6 +77,8 @@ def _next_before(rows: list[dict], limit: int, time_key: str) -> str | None:
     if len(rows) != limit:
         return None
     last = rows[-1]
+    if last[time_key] is None:
+        return None
     return cursors.make(last[time_key], str(last["id"]))
 
 

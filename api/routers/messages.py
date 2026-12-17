@@ -1,23 +1,16 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime
 
 from api.access import require_reader
 from api.deps import get_db
+from api.routers._common import Limit, http_error
 from models.conversation import Channel, Direction
 from services import message_reads
 from services.message_reads import MessageDetail, MessageList
 
 router = APIRouter(dependencies=[Depends(require_reader)])
-
-Limit = Annotated[int, Query(ge=1, le=200)]
-
-
-def _http(exc: Exception) -> HTTPException:
-    if isinstance(exc, message_reads.NotFound):
-        return HTTPException(404, "not found")
-    return HTTPException(422, str(exc))
 
 
 @router.get("/messages", operation_id="listMessages", response_model=MessageList)
@@ -43,7 +36,7 @@ def list_messages(
             limit=limit,
         )
     except (message_reads.NotFound, message_reads.Unprocessable) as exc:
-        raise _http(exc) from None
+        raise http_error(exc) from None
 
 
 @router.get("/messages/{id}", operation_id="getMessage", response_model=MessageDetail)
@@ -55,4 +48,4 @@ def get_message(
     try:
         return message_reads.get_message(conn, id, context)
     except (message_reads.NotFound, message_reads.Unprocessable) as exc:
-        raise _http(exc) from None
+        raise http_error(exc) from None

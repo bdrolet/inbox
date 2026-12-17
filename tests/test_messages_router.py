@@ -166,3 +166,25 @@ def test_reader_list_enforced(client, db, monkeypatch):
         f"/conversations/{cid}/messages",
     ):
         assert client.get(url).status_code == 403, url
+
+
+BAD_CURSOR = "2026-12-01T09:00:00Z~garbage"
+
+
+def test_bad_cursor_id_is_422_on_messages(client, db):
+    r = client.get("/messages", params={"handle": PHONE, "before": BAD_CURSOR})
+    assert (r.status_code, r.json()["detail"]) == (422, "bad before")
+
+
+def test_context_and_paging_stay_inside_the_conversation(client, db):
+    a = factories.conversation(db)
+    b = factories.conversation(db)
+    a_ids, b_ids = [], []
+    for i in range(3):
+        a_ids.append(factories.message(db, a, occurred_at=T0 + timedelta(minutes=2 * i)))
+        b_ids.append(factories.message(db, b, occurred_at=T0 + timedelta(minutes=2 * i + 1)))
+    body = client.get(f"/messages/{a_ids[1]}", params={"context": 5}).json()
+    got = [m["id"] for m in body["before"] + body["after"]]
+    assert got == [a_ids[0], a_ids[2]]
+    body = client.get(f"/conversations/{a}/messages").json()
+    assert [m["id"] for m in body["messages"]] == a_ids[::-1]
