@@ -32,7 +32,7 @@ Each new stored message is published to the `message-events` topic with its text
    ```
    Check that `conversations`, `conversation_messages`, `conversation_message_embeddings` and `agent_state` exist and that `SELECT count(*) FROM messages` has not changed.
 2. Merge. Merging to `main` runs `terraform apply -auto-approve` (any `terraform/**` change) and rolls `inbox-process`; `deploy-api.yml` rolls `inbox-api`. Review the plan first (`/terraform-plan`). A plan from a local checkout always shows the function-source changes and a few drift changes unrelated to this one; look for destroys. If the image lands before the apply, the new routes answer 403 until the lists arrive, and nothing calls them yet.
-3. Watch both workflows to green.
+3. Watch both workflows to green. If the first apply fails with a permission error on a secret (Cloud Run created the revision before the Grafana secret grant landed), re-run the deploy workflow (`deploy.yml`); the grant is in place by then.
 
 Then, as the owner's identity: `GET /senders` is 200; `GET /messages` is 422 (no handle); `GET /messages?handle=tel:%2B15555550101` is 200 with an empty list; `POST /messages/search` with `{"query": "invoice"}` is 200 (the first call may take several seconds while the model loads); `POST /agent/ingest` is 403; `POST /search` and `GET /emails/{id}` behave as before.
 

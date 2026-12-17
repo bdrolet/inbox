@@ -172,6 +172,11 @@ resource "google_cloud_run_v2_service" "api" {
     google_project_service.apis,
     data.google_sql_database_instance.inbox,
     google_artifact_registry_repository.inbox,
+    # The revision reads the Grafana secrets and publishes to both topics;
+    # Cloud Run checks secret access when it creates the revision.
+    google_secret_manager_secret_iam_member.search_cf_grafana,
+    google_pubsub_topic_iam_member.search_cf_message_events_publisher,
+    google_pubsub_topic_iam_member.search_cf_inbox_messages_publisher,
   ]
 }
 
