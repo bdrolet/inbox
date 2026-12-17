@@ -27,6 +27,11 @@ CASES = [
     ("15555550101:12@s.whatsapp.net", "tel:+15555550101"),
     ("+15555550101@s.whatsapp.net", "tel:+15555550101"),
     ("123456789012:4@lid", "whatsapp:123456789012"),
+    ("Dana Okafor <dana@example.com>", "mailto:dana@example.com"),
+    ('"Dana Okafor" <Dana@Example.com>', "mailto:dana@example.com"),
+    ("  'Dana Okafor'  < dana@example.com >  ", "mailto:dana@example.com"),
+    ("<dana@example.com>", "mailto:dana@example.com"),
+    ("mailto:Dana Okafor <dana@example.com>", "mailto:dana@example.com"),
 ]
 
 
@@ -36,7 +41,21 @@ def test_normalize(raw, expected):
 
 
 @pytest.mark.parametrize(
-    "raw", ["", "   ", "tel:", "mailto:", "linkedin:", "whatsapp:", "mailto:dana", "hello there"]
+    "raw",
+    [
+        "",
+        "   ",
+        "tel:",
+        "mailto:",
+        "linkedin:",
+        "whatsapp:",
+        "mailto:dana",
+        "hello there",
+        "dana okafor@example.com",
+        "mailto:dana okafor@example.com",
+        "Dana Okafor <dana okafor@example.com>",
+        "Dana Okafor <>",
+    ],
 )
 def test_bad_handle(raw):
     with pytest.raises(ValueError, match="bad handle") as excinfo:

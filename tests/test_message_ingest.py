@@ -1,11 +1,13 @@
 from datetime import datetime, timezone
 
 import pytest
+from pydantic import ValidationError
 
 from repo.vectors import to_text
 from services.message_ingest import (
     ANNOUNCE_COMMIT_EVERY,
     EMBED_BATCH,
+    TEXT_STORE_LIMIT,
     IngestBatch,
     IngestResult,
     PublishFailed,
@@ -317,3 +319,87 @@ def test_invalid_batches_are_rejected_before_any_write(db, events, embeds, batch
     assert count(db) == 0
     assert db.execute("SELECT count(*) AS n FROM conversations").fetchone()["n"] == 0
     assert events == [] and embeds == []
+
+
+def test_nul_characters_are_stripped_before_storing(db, events, embeds):
+    batch = _batch(
+        conversations=[_conv(external_id="chat-guid-1\x00", name="Da\x00na")],
+        messages=[
+            _msg(
+                "m1\x00",
+                text="hel\x00lo",
+                sender="+1 (555) 555-0101\x00",
+                raw={"no\x00te": ["a\x00b", {"k": "v\x00"}]},
+            )
+        ],
+    )
+    ingest(db, batch, publish_event=events.append, publish_embed=embeds.append)
+    db.rollback()
+    row = db.execute("SELECT external_id, text, raw FROM conversation_messages").fetchone()
+    assert row == {"external_id": "m1", "text": "hello", "raw": {"note": ["ab", {"k": "v"}]}}
+    conv = db.execute("SELECT external_id, name FROM conversations").fetchone()
+    assert conv == {"external_id": "chat-guid-1", "name": "Dana"}
+    assert events[0]["text"] == "hello"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"external_id": ""},
+        {"external_id": " \x00 "},
+        {"conversation_external_id": ""},
+    ],
+)
+def test_empty_message_ids_are_invalid(over):
+    with pytest.raises(ValidationError):
+        _batch(messages=[_msg("m1", **over)])
+
+
+def test_empty_conversation_id_is_invalid():
+    with pytest.raises(ValidationError):
+        _batch(conversations=[_conv(external_id="\x00")])
+
+
+def test_huge_text_is_stored_cut_with_a_flag(db, events, embeds):
+    words = " ".join(f"w{i}" for i in range(30_000))
+    assert len(words) > 150_000
+    text = words[:150_000]
+    batch = _batch(messages=[_msg("m1", text=text, raw={"service": "SMS"})])
+    ingest(db, batch, publish_event=events.append, publish_embed=embeds.append)
+    db.rollback()
+    row = db.execute("SELECT text, raw FROM conversation_messages").fetchone()
+    assert TEXT_STORE_LIMIT == 100_000
+    assert row["text"] == text[:100_000]
+    assert row["raw"] == {"service": "SMS", "text_truncated": True}
+    assert len(events[0]["text"]) == 10_000 and events[0]["truncated"] is True
+
+
+def test_huge_text_flag_cannot_push_raw_over_its_limit(db, events, embeds):
+    raw = {"blob": "x" * (4_096 - len('{"blob": ""}'))}
+    batch = _batch(messages=[_msg("m1", text="y" * 100_001, raw=raw)])
+    ingest(db, batch, publish_event=events.append, publish_embed=embeds.append)
+    assert count(db) == 1
+
+
+def test_raw_is_measured_in_utf8_bytes_not_escapes(db, events, embeds):
+    raw = {"note": "é" * 1_500}  # 3,000 UTF-8 bytes; 9,000 with ASCII escapes
+    ingest(
+        db,
+        _batch(messages=[_msg("m1", raw=raw)]),
+        publish_event=events.append,
+        publish_embed=embeds.append,
+    )
+    assert count(db) == 1
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_numbers_in_raw_are_rejected(db, events, embeds, value):
+    with pytest.raises(Rejected) as exc:
+        ingest(
+            db,
+            _batch(messages=[_msg("m1", raw={"n": value})]),
+            publish_event=events.append,
+            publish_embed=embeds.append,
+        )
+    assert str(exc.value) == "bad raw"
+    assert count(db) == 0

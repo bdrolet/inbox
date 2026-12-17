@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import AwareDatetime, BaseModel, field_validator
+from pydantic import AwareDatetime, BaseModel
 
 import clients.otel as otel
 from api.access import require_agent
@@ -42,12 +42,19 @@ class ChannelHeartbeat(BaseModel):
     last_pass_at: AwareDatetime | None = None
     detail: dict = {}
 
-    @field_validator("detail")
-    @classmethod
-    def _detail_size(cls, value: dict) -> dict:
-        if len(json.dumps(value).encode()) > 2048:
-            raise ValueError("detail too large")
-        return value
+
+DETAIL_LIMIT = 2_048
+
+
+def _detail_problem(detail: dict) -> str | None:
+    """A fixed reason when `detail` cannot be stored, else None. Checked in the
+    route, not as a model validator: FastAPI's validation answer echoes the
+    input (and cannot encode NaN at all)."""
+    try:
+        size = len(json.dumps(detail, ensure_ascii=False, allow_nan=False).encode())
+    except ValueError:
+        return "bad detail"
+    return "detail too large" if size > DETAIL_LIMIT else None
 
 
 class Heartbeat(BaseModel):
@@ -62,6 +69,10 @@ class Heartbeat(BaseModel):
     include_in_schema=False,
 )
 def heartbeat(body: Heartbeat, conn: Any = Depends(get_db)) -> Response:
+    for ch in body.channels:
+        problem = _detail_problem(ch.detail)
+        if problem:
+            raise HTTPException(422, problem)
     try:
         for ch in body.channels:
             agent_state.upsert(

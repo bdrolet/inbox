@@ -105,9 +105,25 @@ def test_heartbeat_route_upserts_and_refuses_an_unknown_reason(client, db):
     assert bad.status_code == 422
     big = client.post("/agent/heartbeat", json=_body(detail={"x": "y" * 3000}))
     assert big.status_code == 422
+    assert big.json() == {"detail": "detail too large"}
     naive = client.post("/agent/heartbeat", json=_body(last_pass_at="2026-12-17T12:00:00"))
     assert naive.status_code == 422
     assert [r["reason"] for r in agent_state.all_(db)] == ["bridge down"]
+
+
+def test_heartbeat_detail_is_measured_in_utf8_bytes(client, db):
+    ok = client.post("/agent/heartbeat", json=_body(detail={"note": "é" * 900}))
+    assert ok.status_code == 204
+
+
+def test_heartbeat_detail_refuses_non_finite_numbers(client, db):
+    content = json.dumps(_body(detail={"n": float("nan")}))
+    resp = client.post(
+        "/agent/heartbeat", content=content, headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "bad detail"}
+    assert agent_state.all_(db) == []
 
 
 def test_senders_route_lists_four(client):

@@ -11,6 +11,8 @@ ME = "me"
 _LINKEDIN_URL = re.compile(r"linkedin\.com/in/([^/?#\s]+)", re.IGNORECASE)
 _WA_PHONE = re.compile(r"\+?(\d+)(?::\d+)?@s\.whatsapp\.net", re.IGNORECASE)
 _WA_LID = re.compile(r"(\d+)(?::\d+)?@lid", re.IGNORECASE)
+# An address written with a display name: `Dana Okafor <dana@example.com>`.
+_ANGLE = re.compile(r"[^<>]*<([^<>]*)>")
 
 
 def _bad() -> ValueError:
@@ -33,6 +35,16 @@ def _phone(raw: str) -> str:
     if len(digits) < 7:
         return f"tel:{digits}"
     return f"tel:+{digits}"
+
+
+def _mailto(s: str) -> str:
+    """`mailto:<address>`, keeping only the address inside angle brackets when
+    a display name is written with it."""
+    m = _ANGLE.fullmatch(s.strip())
+    address = (m.group(1) if m else s).strip().lower()
+    if "@" not in address or any(c.isspace() for c in address):
+        raise _bad()
+    return f"mailto:{address}"
 
 
 def _jid(s: str) -> str | None:
@@ -58,10 +70,7 @@ def normalize(raw: str) -> str:
     if low.startswith("tel:"):
         return _phone(s[4:])
     if low.startswith("mailto:"):
-        rest = s[7:].strip().lower()
-        if "@" not in rest:
-            raise _bad()
-        return f"mailto:{rest}"
+        return _mailto(s[7:])
     if low.startswith("linkedin:"):
         rest = s[9:].strip()
         found = _linkedin(rest)
@@ -86,7 +95,7 @@ def normalize(raw: str) -> str:
     if found:
         return found
     if "@" in s:
-        return f"mailto:{low}"
+        return _mailto(s)
     return _phone(s)
 
 

@@ -134,3 +134,28 @@ def test_listed_agent_may_ingest(client, db, published, monkeypatch):
 
 def test_ingest_is_not_in_the_published_schema():
     assert "/agent/ingest" not in app.openapi()["paths"]
+
+
+def test_nul_in_a_batch_is_stored_without_it(client, db, published):
+    body = _body(messages=[_msg("m1", text="a\u0000b", raw={"k": "\u0000v"})])
+    resp = client.post("/agent/ingest", json=body)
+    assert resp.status_code == 200
+    db.rollback()
+    row = db.execute("SELECT text, raw FROM conversation_messages").fetchone()
+    assert row == {"text": "ab", "raw": {"k": "v"}}
+
+
+def test_empty_external_id_is_422(client, db, published):
+    resp = client.post("/agent/ingest", json=_body(messages=[_msg("")]))
+    assert resp.status_code == 422
+    assert count(db) == 0
+
+
+def test_nan_in_raw_is_a_fixed_422(client, db, published):
+    content = json.dumps(_body(messages=[_msg("m1", raw={"secret": float("nan")})]))
+    resp = client.post(
+        "/agent/ingest", content=content, headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "bad raw"}
+    assert count(db) == 0
