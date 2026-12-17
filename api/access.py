@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from fastapi import HTTPException, Request
 
-from api.caller import bearer_claims
+from api.caller import bearer_claims, identity_header
 
 logger = logging.getLogger(__name__)
 
@@ -24,17 +24,13 @@ def _listed(name: str) -> set[str]:
 def _check(request: Request, name: str) -> str:
     if not os.environ.get("K_SERVICE"):
         return "local"
-    # Cloud Run checks only X-Serverless-Authorization when both headers are
-    # sent, so that header, when present, is the only one trusted: Authorization
-    # then reaches the container unverified. Never fall back from it.
-    serverless = request.headers.get("x-serverless-authorization")
-    header = serverless if serverless is not None else request.headers.get("authorization")
+    header = identity_header(request.headers)
     claims = bearer_claims(header) or {}
     email = claims.get("email")
     if isinstance(email, str) and email.strip().lower() in _listed(name):
         return email.strip().lower()
     route = request.scope.get("route")
-    template = getattr(route, "path", None) or "unmatched"
+    template = getattr(route, "path_format", None) or "unmatched"
     logger.info("denied list=%s route=%s", name, template)
     raise HTTPException(403, "not allowed")
 

@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+from collections.abc import Mapping
 
 from fastapi import FastAPI, Request
 
@@ -31,12 +32,28 @@ def bearer_claims(authorization: str | None) -> dict | None:
     return claims if isinstance(claims, dict) else None
 
 
+def identity_header(headers: Mapping[str, str]) -> str | None:
+    """The header that carries the caller's identity token.
+
+    Cloud Run verifies only X-Serverless-Authorization when both headers are
+    sent, so that header, when present, is the only one trusted: Authorization
+    then reaches the container unverified. Never fall back from it."""
+    serverless = headers.get("x-serverless-authorization")
+    return serverless if serverless is not None else headers.get("authorization")
+
+
 def caller_email(authorization: str | None) -> str:
     """The `email` claim of a bearer JWT, or `-` when absent or undecodable."""
     claims = bearer_claims(authorization)
     if claims is None:
         return "-"
     return str(claims.get("email") or claims.get("sub") or "-")
+
+
+def _route_template(request: Request) -> str:
+    """The matched route's declared path, never the raw path (it may hold a handle)."""
+    route = request.scope.get("route")
+    return getattr(route, "path_format", None) or "unmatched"
 
 
 def install(app: FastAPI) -> None:
@@ -49,8 +66,8 @@ def install(app: FastAPI) -> None:
         logger.info(
             "%s %s %s caller=%s",
             request.method,
-            request.url.path,
+            _route_template(request),
             response.status_code,
-            caller_email(request.headers.get("authorization")),
+            caller_email(identity_header(request.headers)),
         )
         return response
