@@ -88,9 +88,9 @@ work; "What the clients need" below lists what that means.
 ## Anti-goals
 
 - A message sent twice, or sent after the caller cancelled it.
-- Message text or names in logs, metric labels or event payloads. Phone
-  numbers and addresses never appear in logs or metric labels; an event may
-  carry a handle (see "Events").
+- Message text, names, phone numbers or addresses in logs or metric labels.
+  Events do carry the text and the handle (the owner's decision, see
+  "Events"); nothing that handles an event may log its payload.
 - Text messages changing how email is classified.
 - A Mac service that needs Full Disk Access on a shared interpreter (the
   Homebrew `node` or `python`). That was the reason the pipelines worker never
@@ -433,9 +433,18 @@ correct.
   one that asks only for stored types is unaffected.
 - **Send.** The common send route, as described under "API".
 - **Events.** Email keeps its own, unchanged: `email_classified`,
-  `email_sent`, `email_bounced` and `label_applied` on `email-events`. The
-  generic `message_received` and `message_sent` are published only for the
-  stored types; `message_send_finished` is published for an email send too.
+  `email_sent`, `email_bounced` and `label_applied` on `email-events`. It
+  also publishes the generic `message_received`, `message_sent` and
+  `message_send_finished` (see "Events").
+- **Graph's limits.** Outlook allows an app 10,000 requests per 10 minutes
+  and 4 requests at once, per mailbox. The volume limit is far away: mail
+  arrives by the hundred a day and a person's history is a handful of calls.
+  The limit that can bite is the 4 at once, because it is shared by
+  everything using this Azure app on this mailbox: the processor, the
+  sweep, `inbox-api` and the schedule repo. So the adapter makes at most 2
+  Graph requests at a time per instance, and the Graph client, which today
+  has no handling for it, waits out a 429 as its `Retry-After` says and
+  tries again before giving up with a 503.
 - **Not in the common routes**: per-handle counts for email (Graph has no
   cheap count), shared mailboxes and groups, drafts, attachments.
 - **Unchanged**: the classification pipeline and its tables, tags, the
@@ -507,20 +516,47 @@ still use it; a test checks they match, as people's does today.
 ### Events
 
 A new topic `message-events` (call: not `email-events`, so tasks, schedule
-and people are not woken for every text). Ids and facts only, never text or
-a name. An event does carry the other party's handle (call): without it
-every subscriber would fetch every text the owner receives just to learn it
-is not about anyone it knows. The topic is private to the project, and
-`email-events` already carries sender addresses.
+and people are not woken for every text). Published for all four types.
 
 | Event | When | Payload |
 |---|---|---|
-| `message_received` | An inbound message is stored. | `message_id`, `channel`, `conversation_id`, `conversation_kind`, `handle` (the sender), `occurred_at` |
-| `message_sent` | An outbound message is stored, whoever sent it. | the same, with `handle` the recipient for a direct chat, and `send_id` when it matched a queued send |
+| `message_received` | An inbound message is stored (texts, WhatsApp, LinkedIn) or processed (email). | `message_id`, `channel`, `kind`, `conversation_id`, `conversation_kind`, `handle` (the sender), `occurred_at`, `text`, `truncated`, and for email `subject` |
+| `message_sent` | An outbound message is stored or, for email, seen in Sent Items, whoever sent it. | the same, with `handle` the recipient for a direct conversation (for email, `to` and `cc`), and `send_id` when it matched a send made through inbox |
 | `message_send_finished` | A send reaches `sent`, `failed`, `unknown`, `cancelled` or `expired`. | `send_id`, `channel`, `status`, `reason`, `idempotency_key` |
 
-A subscriber fetches the text with `GET /messages/{id}`. Events are published
-only for messages ingested live; a backfill publishes none.
+- **Events carry the message's text** (the owner's decision), so a
+  subscriber can act without calling inbox back. `email-events` already
+  does this for mail. `text` is cut at 10,000 characters, the limit
+  `email-events` uses, with `truncated` true when it was; the full text is
+  at `GET /messages/{id}`. This means message text sits in Pub/Sub for as
+  long as a subscription retains it (up to 7 days, longer on a dead-letter
+  topic), so subscriptions and dead-letter topics on this topic are created
+  in Terraform one by one, like the API's invokers.
+- **Email publishes the generic pair too** (the owner's decision), besides
+  its own unchanged events on `email-events`, so a client has one
+  subscription and one shape for every type. This costs no extra Graph
+  calls: the processor already fetches each received message, and
+  `handlers/sent.py` already fetches each sent one.
+- **Reactions are published** (the owner's decision), with `kind`
+  `reaction`, so a subscriber can ignore a thumbs-up or treat it as an
+  answer. `kind` is `text`, `reaction` or `system`.
+- **At least once, in no promised order.** An event may arrive twice, and
+  `message_send_finished` may arrive before or after the `message_sent` for
+  the same send. Subscribers dedupe on `message_id` (or `send_id` and
+  `status`) and do not rely on order.
+- **Events can be late.** A text is announced up to about two minutes after
+  it arrives, a LinkedIn message at the next read, and anything that
+  arrived while the Mac was asleep when it wakes. `occurred_at` is when the
+  message was really sent, so a subscriber can tell an old message from a
+  new one.
+- **A failed publish.** Rare, and not worth a republish job (the owner's
+  view). Ingest answers an error when a publish fails, so the Mac service
+  sends the batch again; the repeat may announce a message twice, which
+  subscribers already tolerate.
+- Events are published only for messages ingested live; a backfill
+  publishes none.
+- Not published: edits and unsends of a message, and changes in a sender's
+  state (a client reads `GET /messages/senders`).
 
 ### The Mac service
 
@@ -618,8 +654,9 @@ Not built here, but the API above is shaped by it:
   /messages/sends/{id}`.
 - **People**: the read and search routes for its text-message skills, send
   for `staging-text-message`, and the per-handle counts.
-- **Pipelines**: `message_received` and `message_sent` with the handle, so it
-  can tell whether the message concerns someone in a funnel without a fetch;
+- **Pipelines**: `message_received` and `message_sent` with the handle and
+  the text, for every type, so it can tell whether the message concerns
+  someone in a funnel and act on it without a fetch;
   `GET /messages?handles=` for the history its writer and its screens show;
   send with an idempotency key, cancel for its undo, `message_send_finished`
   and `send_id` on the read-back so it can mark its draft sent; `GET
