@@ -5,7 +5,6 @@ Errors are fixed strings naming the rule; a handle, a text or a query string is
 never echoed or logged.
 """
 
-import uuid
 from datetime import datetime
 from typing import Any
 
@@ -57,7 +56,7 @@ def _before(value: str | None) -> tuple[datetime, str | None] | None:
     try:
         at, last_id = cursors.parse(value)
         if last_id is not None:
-            uuid.UUID(last_id)
+            last_id = message_ids.canonical_uuid(last_id)
     except ValueError:
         raise Unprocessable("bad before") from None
     return at, last_id

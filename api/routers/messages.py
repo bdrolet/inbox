@@ -3,12 +3,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime
 
+from api import model as query_model
 from api.access import require_reader
 from api.deps import get_db
 from api.routers._common import Limit, http_error
 from models.conversation import Channel, Direction
-from services import message_reads
+from services import message_reads, message_search
 from services.message_reads import MessageDetail, MessageList
+from services.message_search import SearchRequest, SearchResponse
 
 router = APIRouter(dependencies=[Depends(require_reader)])
 
@@ -36,6 +38,14 @@ def list_messages(
             limit=limit,
         )
     except (message_reads.NotFound, message_reads.Unprocessable) as exc:
+        raise http_error(exc) from None
+
+
+@router.post("/messages/search", operation_id="searchMessages", response_model=SearchResponse)
+def search_messages(body: SearchRequest, conn: Any = Depends(get_db)) -> SearchResponse:
+    try:
+        return message_search.search(conn, body, encode=query_model.encode_query)
+    except message_reads.Unprocessable as exc:
         raise http_error(exc) from None
 
 

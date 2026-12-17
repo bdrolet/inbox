@@ -25,6 +25,14 @@ def test_decode_kinds():
         message_ids.decode("not-an-id")
 
 
+def test_decode_returns_the_canonical_uuid_and_refuses_other_spellings():
+    uid = "0b0e7a52-5d0e-4c1b-9d2a-6f1f0c1d2e3f"
+    assert message_ids.decode(uid.upper()) == ("stored", uid)
+    for spelling in (f"urn:uuid:{uid}", "{" + uid + "}", uid.replace("-", "")):
+        with pytest.raises(ValueError):
+            message_ids.decode(spelling)
+
+
 def test_stored_row_becomes_its_channels_type():
     row = {
         "id": "0b0e7a52-5d0e-4c1b-9d2a-6f1f0c1d2e3f",
@@ -95,6 +103,19 @@ def test_classified_email_row():
         "AAMk/1="
     )
     assert msg.email.subject == "Lease" and msg.email.category == "respond" and msg.email.partial
+
+
+def test_classified_email_with_no_body_or_subject_has_empty_text():
+    row = {
+        "id": "u1",
+        "external_id": "AAMk/2=",
+        "sender": "dana@example.com",
+        "subject": None,
+        "body": None,
+        "received_at": T,
+    }
+    msg = message_shape.classified_email(row)
+    assert msg.text == "" and msg.email.subject == "" and msg.email.category is None
 
 
 def test_cursor_round_trip_and_bare_time():

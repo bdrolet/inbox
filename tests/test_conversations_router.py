@@ -69,6 +69,9 @@ def test_bad_cursor_id_is_422(client, db):  # noqa: F811
     for url in ("/conversations", f"/conversations/{cid}/messages"):
         r = client.get(url, params={"before": "2026-12-01T09:00:00Z~garbage"})
         assert (r.status_code, r.json()["detail"]) == (422, "bad before"), url
+        urn = f"2026-12-01T09:00:00Z~urn:uuid:{cid}"
+        r = client.get(url, params={"before": urn})
+        assert (r.status_code, r.json()["detail"]) == (422, "bad before"), url
 
 
 def test_empty_conversation_last_on_full_page_has_no_next_before(client, db):  # noqa: F811

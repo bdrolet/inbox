@@ -57,7 +57,7 @@ def classified_email(row: dict) -> EmailMessage:
         channel="email",
         direction="in",
         sender=f"mailto:{row['sender'].lower()}",
-        text=row["body"],
+        text=row["body"] or "",
         occurred_at=row["received_at"],
         external_id=row["external_id"],
         kind="text",

@@ -28,7 +28,15 @@ def decode(id: str) -> tuple[Literal["stored", "email", "email_thread"], str]:
             return "email_thread", _dec(id[len(_THREAD) :])
         if id.startswith(_EMAIL):
             return "email", _dec(id[len(_EMAIL) :])
-        uuid.UUID(id)
+        return "stored", canonical_uuid(id)
     except ValueError as exc:
         raise ValueError("not a message id") from exc
-    return "stored", id
+
+
+def canonical_uuid(value: str) -> str:
+    """The lowercase hyphenated form; any other spelling (braces, `urn:uuid:`,
+    no hyphens) is a ValueError, so Postgres never sees one it would refuse."""
+    canonical = str(uuid.UUID(value))
+    if value.lower() != canonical:
+        raise ValueError("not a canonical uuid")
+    return canonical
