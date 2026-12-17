@@ -4,6 +4,7 @@ import pytest
 
 from repo.vectors import to_text
 from services.message_ingest import (
+    ANNOUNCE_COMMIT_EVERY,
     EMBED_BATCH,
     IngestBatch,
     IngestResult,
@@ -137,6 +138,60 @@ def test_failed_embed_publish_is_repaired_by_the_repeat(db, events, embeds):
     ingest(db, _batch(), publish_event=events.append, publish_embed=embeds.append)
     assert len(embeds) == 1 and sorted(embeds[0]) == sorted(_ids(db))
     assert len(events) == 2
+
+
+def _killed_at(db, n: int, sink: list):
+    """A publisher whose request is killed at the n-th call: the work not yet
+    committed is lost (rollback) before the call fails."""
+
+    def publish(item) -> None:
+        if len(sink) == n - 1:
+            db.rollback()
+            raise RuntimeError("killed")
+        sink.append(item)
+
+    return publish
+
+
+def _marked(db, column: str) -> int:
+    return db.execute(
+        f"SELECT count(*) AS n FROM conversation_messages WHERE {column} IS NOT NULL"
+    ).fetchone()["n"]
+
+
+def test_announce_marks_are_committed_in_steps(db, events, embeds):
+    messages = [_msg(f"m{i:03}", occurred_at=t(9, 0)) for i in range(200)]
+    sent: list[dict] = []
+    with pytest.raises(PublishFailed):
+        ingest(
+            db,
+            _batch(messages=messages),
+            publish_event=_killed_at(db, 120, sent),
+            publish_embed=embeds.append,
+        )
+    db.rollback()
+    assert ANNOUNCE_COMMIT_EVERY == 50
+    assert _marked(db, "announced_at") == 100
+    ingest(db, _batch(messages=messages), publish_event=events.append, publish_embed=embeds.append)
+    announced = {e["message_id"] for e in sent[:100]}
+    assert len(events) == 100
+    assert announced.isdisjoint(e["message_id"] for e in events)
+
+
+def test_embed_marks_are_committed_per_group(db, events, embeds):
+    messages = [_msg(f"m{i:03}", occurred_at=t(9, 0)) for i in range(2 * EMBED_BATCH)]
+    first: list[list[str]] = []
+    with pytest.raises(PublishFailed):
+        ingest(
+            db,
+            _batch(messages=messages),
+            publish_event=events.append,
+            publish_embed=_killed_at(db, 2, first),
+        )
+    db.rollback()
+    assert _marked(db, "embed_requested_at") == EMBED_BATCH
+    ingest(db, _batch(messages=messages), publish_event=events.append, publish_embed=embeds.append)
+    assert len(embeds) == 1 and set(embeds[0]).isdisjoint(first[0])
 
 
 def test_embedding_requests_are_grouped(db, events, embeds):

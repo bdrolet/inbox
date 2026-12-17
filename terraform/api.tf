@@ -47,7 +47,8 @@ resource "google_cloud_run_v2_service" "api" {
 
   template {
     service_account = google_service_account.search_cf.email
-    timeout         = "60s"
+    # A full live ingest batch (500 messages, each announced) needs headroom.
+    timeout = "300s"
 
     scaling {
       min_instance_count = 0

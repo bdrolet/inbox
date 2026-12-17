@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 EMBED_TOPIC = "inbox-messages"
 EMBED_BATCH = 100
+# Announce marks are committed this often, so a request killed mid-batch
+# (timeout, instance stop) re-announces at most this many on the repeat.
+ANNOUNCE_COMMIT_EVERY = 50
 RAW_LIMIT = 4_096
 BATCH_LIMIT = 500
 
@@ -214,14 +217,17 @@ def _request_embeddings(conn: Any, ids: list[str], publish_embed: Callable) -> N
             group = owed[start : start + EMBED_BATCH]
             publish_embed(group)
             conversation_messages.mark_embed_requested(conn, group)
+            conn.commit()
     finally:
         conn.commit()
 
 
 def _announce(conn: Any, ids: list[str], publish_event: Callable) -> None:
     try:
-        for row in conversation_messages.unannounced(conn, ids):
+        for n, row in enumerate(conversation_messages.unannounced(conn, ids), start=1):
             publish_event(message_events.build(row))
             conversation_messages.mark_announced(conn, str(row["id"]))
+            if n % ANNOUNCE_COMMIT_EVERY == 0:
+                conn.commit()
     finally:
         conn.commit()
