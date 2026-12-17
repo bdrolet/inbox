@@ -135,3 +135,46 @@ def test_denial_logs_list_name_and_route_not_address(monkeypatch, caplog):
     assert "MESSAGES_READERS" in caplog.text
     assert "/read" in caplog.text
     assert "dana@example.com" not in caplog.text
+
+
+def _serverless(email: str | None) -> dict:
+    return {"X-Serverless-Authorization": f"Bearer {_jwt({'email': email})}"}
+
+
+def test_forged_authorization_with_unlisted_serverless_token_is_403(monkeypatch):
+    _cloud_run(monkeypatch, "dana@example.com")
+    headers = {**_bearer("dana@example.com"), **_serverless("eli@example.com")}
+    assert _client().get("/read", headers=headers).status_code == 403
+
+
+@pytest.mark.parametrize("authorization", [{}, _bearer("eli@example.com")])
+def test_listed_serverless_token_is_200(monkeypatch, authorization):
+    _cloud_run(monkeypatch, "dana@example.com")
+    resp = _client().get("/read", headers={**authorization, **_serverless("dana@example.com")})
+    assert resp.status_code == 200
+    assert resp.json() == {"who": "dana@example.com"}
+
+
+@pytest.mark.parametrize(
+    "bad", ["Bearer not-a-jwt", "Basic abc", "", f"Bearer {_jwt({'sub': 'dana@example.com'})}"]
+)
+def test_bad_serverless_header_never_falls_back_to_authorization(monkeypatch, bad):
+    _cloud_run(monkeypatch, "dana@example.com")
+    headers = {**_bearer("dana@example.com"), "X-Serverless-Authorization": bad}
+    assert _client().get("/read", headers=headers).status_code == 403
+
+
+def test_denial_logs_route_template_not_path_parameter(monkeypatch, caplog):
+    _cloud_run(monkeypatch, "x@example.com")
+    app = FastAPI()
+
+    @app.get("/people/{handle}")
+    def person(handle: str, who: str = Depends(require_reader)) -> dict:
+        return {"who": who}
+
+    with caplog.at_level("INFO", logger="api.access"):
+        resp = TestClient(app).get("/people/dana-okafor", headers=_bearer("dana@example.com"))
+    assert resp.status_code == 403
+    ours = " ".join(r.getMessage() for r in caplog.records if r.name == "api.access")
+    assert "/people/{handle}" in ours
+    assert "dana-okafor" not in ours
