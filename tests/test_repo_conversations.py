@@ -97,12 +97,13 @@ def test_for_handles_direct_only_by_default(db):
 def test_for_handles_pages_by_cursor(db):
     c = factories.conversation(db)
     made = [
-        factories.message(db, c, occurred_at=t(9)),
-        factories.message(db, c, occurred_at=t(10)),
-        factories.message(db, c, occurred_at=t(10)),
-        factories.message(db, c, occurred_at=t(11)),
-        factories.message(db, c, occurred_at=t(12)),
+        (t(9), factories.message(db, c, occurred_at=t(9))),
+        (t(10), factories.message(db, c, occurred_at=t(10))),
+        (t(10), factories.message(db, c, occurred_at=t(10))),
+        (t(10), factories.message(db, c, occurred_at=t(10))),
+        (t(11), factories.message(db, c, occurred_at=t(11))),
     ]
+    expected = [i for _, i in sorted(made, reverse=True)]
     seen: list[str] = []
     before = None
     for _ in range(3):
@@ -117,9 +118,29 @@ def test_for_handles_pages_by_cursor(db):
             limit=2,
         )
         seen += [str(r["id"]) for r in rows]
-        if rows:
-            before = (rows[-1]["occurred_at"], str(rows[-1]["id"]))
-    assert sorted(seen) == sorted(made) and len(seen) == 5
+        before = (rows[-1]["occurred_at"], str(rows[-1]["id"]))
+    # The three tied messages straddle the boundary between pages 1 and 2 and 2 and 3.
+    assert seen == expected
+
+
+def test_bare_time_cursor_is_strictly_before(db):
+    c = factories.conversation(db)
+    early = factories.message(db, c, occurred_at=t(9))
+    factories.message(db, c, occurred_at=t(10))
+    factories.message(db, c, occurred_at=t(11))
+    rows = cm.for_handles(
+        db,
+        handles=[DANA],
+        channels=None,
+        direction=None,
+        after=None,
+        before=(t(10), None),
+        include_groups=False,
+        limit=10,
+    )
+    assert [str(r["id"]) for r in rows] == [early]
+    rows = cm.for_conversation(db, c, before=(t(10), None), limit=10)
+    assert [str(r["id"]) for r in rows] == [early]
 
 
 def test_around(db):
