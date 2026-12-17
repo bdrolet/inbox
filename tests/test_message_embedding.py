@@ -107,3 +107,80 @@ def test_run_drops_malformed_payloads(monkeypatch):
         {"message_ids": [ok] * 101},
     ]:
         embed.run(bad, None)
+
+
+class _Conn:
+    """The test connection with a close that is recorded, not performed."""
+
+    def __init__(self, db):
+        self._db = db
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def add(self, n, attrs=None):
+        self.calls.append((n, attrs))
+
+    def record(self, value, attrs=None):
+        self.calls.append((value, attrs))
+
+
+def _wire(monkeypatch, db):
+    from handlers import embed
+
+    conn = _Conn(db)
+    added, lag = _Recorder(), _Recorder()
+    monkeypatch.setattr(embed, "get_conn", lambda: conn)
+    monkeypatch.setattr(embed.otel, "messages_embedded", added)
+    monkeypatch.setattr(embed.otel, "embed_lag", lag)
+    return embed, conn, added, lag
+
+
+def test_run_embeds_commits_closes_and_records_metrics(db, monkeypatch):
+    conv = factories.conversation(db)
+    mid = factories.message(db, conv, occurred_at=T0, text="hello")
+    db.commit()
+    embed, conn, added, lag = _wire(monkeypatch, db)
+
+    embed.run({"message_ids": [mid]}, FakeModel())
+
+    db.rollback()  # only what run committed survives
+    assert (
+        db.execute("SELECT count(*) AS n FROM conversation_message_embeddings").fetchone()["n"] == 1
+    )
+    assert conn.closed == 1
+    assert added.calls == [(1, {"channel": "imessage"})]
+    assert len(lag.calls) == 1
+    assert lag.calls[0][0] >= 0
+
+
+def test_run_closes_and_raises_when_the_model_fails(db, monkeypatch):
+    import pytest
+
+    conv = factories.conversation(db)
+    mid = factories.message(db, conv, occurred_at=T0, text="hello")
+    db.commit()
+    embed, conn, added, lag = _wire(monkeypatch, db)
+
+    class Broken:
+        def encode(self, *a, **k):
+            raise RuntimeError("model down")
+
+    with pytest.raises(RuntimeError):
+        embed.run({"message_ids": [mid]}, Broken())
+
+    assert conn.closed == 1
+    assert added.calls == [] and lag.calls == []
+    db.rollback()
+    assert (
+        db.execute("SELECT count(*) AS n FROM conversation_message_embeddings").fetchone()["n"] == 0
+    )
