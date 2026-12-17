@@ -16,19 +16,25 @@ from fastapi import FastAPI, Request
 logger = logging.getLogger(__name__)
 
 
-def caller_email(authorization: str | None) -> str:
-    """The `email` claim of a bearer JWT, or `-` when absent or undecodable."""
+def bearer_claims(authorization: str | None) -> dict | None:
+    """The unverified payload of a bearer JWT, or None when absent or undecodable."""
     if not authorization or not authorization.lower().startswith("bearer "):
-        return "-"
+        return None
     parts = authorization.split(" ", 1)[1].strip().split(".")
     if len(parts) != 3:
-        return "-"
+        return None
     try:
         payload = parts[1] + "=" * (-len(parts[1]) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload))
     except ValueError:  # binascii.Error, JSONDecodeError and UnicodeDecodeError all subclass it
-        return "-"
-    if not isinstance(claims, dict):
+        return None
+    return claims if isinstance(claims, dict) else None
+
+
+def caller_email(authorization: str | None) -> str:
+    """The `email` claim of a bearer JWT, or `-` when absent or undecodable."""
+    claims = bearer_claims(authorization)
+    if claims is None:
         return "-"
     return str(claims.get("email") or claims.get("sub") or "-")
 
