@@ -15,16 +15,17 @@ functions-framework>=3.0
 psycopg>=3.1
 pg8000>=1.31
 pgvector>=0.2
+pydantic>=2
 cloud-sql-python-connector>=1.7.0
 
 # Embeddings (Phase 2)
 sentence-transformers>=2.7
 
 # Observability
-opentelemetry-sdk>=1.24
-opentelemetry-exporter-otlp-proto-grpc>=1.24
-opentelemetry-exporter-otlp-proto-http>=1.24
-opentelemetry-instrumentation-logging>=0.45b0
+opentelemetry-sdk>=1.24,<1.47  # <1.47: verified on 1.43 and 1.46; a new minor moves modules (1.46 moved the logging handler), so bump deliberately
+opentelemetry-exporter-otlp-proto-grpc>=1.24,<1.47
+opentelemetry-exporter-otlp-proto-http>=1.24,<1.47
+opentelemetry-instrumentation-logging>=0.45b0,<0.68b0  # clients/otel.py: LoggingHandler lives here from 1.46
 
 # Environment
 python-dotenv>=1.0.0

@@ -116,3 +116,15 @@ variable "api_invoker_users" {
   type        = list(string)
   default     = ["ben@drolet.cloud"]
 }
+
+variable "messages_readers" {
+  description = "Identities beyond `api_invoker_users` that may read messages through inbox-api"
+  type        = list(string)
+  default     = []
+}
+
+variable "messages_senders" {
+  description = "Identities beyond `api_invoker_users` that may send messages through inbox-api"
+  type        = list(string)
+  default     = []
+}

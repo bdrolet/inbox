@@ -47,7 +47,8 @@ resource "google_cloud_run_v2_service" "api" {
 
   template {
     service_account = google_service_account.search_cf.email
-    timeout         = "60s"
+    # A full live ingest batch (500 messages, each announced) needs headroom.
+    timeout = "300s"
 
     scaling {
       min_instance_count = 0
@@ -62,7 +63,7 @@ resource "google_cloud_run_v2_service" "api" {
 
       resources {
         limits = {
-          memory = "512Mi"
+          memory = "2Gi"
         }
       }
 
@@ -93,6 +94,36 @@ resource "google_cloud_run_v2_service" "api" {
       env {
         name  = "DEFAULT_FROM_ADDRESS"
         value = var.default_from_address
+      }
+      env {
+        name  = "MESSAGES_READERS"
+        value = join(",", concat(var.api_invoker_users, var.messages_readers))
+      }
+      env {
+        name  = "MESSAGES_SENDERS"
+        value = join(",", concat(var.api_invoker_users, var.messages_senders))
+      }
+      env {
+        name  = "MESSAGES_AGENTS"
+        value = google_service_account.inbox_agent.email
+      }
+      env {
+        name = "GRAFANA_OTLP_ENDPOINT"
+        value_source {
+          secret_key_ref {
+            secret  = data.google_secret_manager_secret.shared["grafana-otlp-endpoint"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "GRAFANA_OTLP_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = data.google_secret_manager_secret.shared["grafana-otlp-token"].secret_id
+            version = "latest"
+          }
+        }
       }
       env {
         name = "POSTGRES_PASSWORD"
@@ -142,6 +173,11 @@ resource "google_cloud_run_v2_service" "api" {
     google_project_service.apis,
     data.google_sql_database_instance.inbox,
     google_artifact_registry_repository.inbox,
+    # The revision reads the Grafana secrets and publishes to both topics;
+    # Cloud Run checks secret access when it creates the revision.
+    google_secret_manager_secret_iam_member.search_cf_grafana,
+    google_pubsub_topic_iam_member.search_cf_message_events_publisher,
+    google_pubsub_topic_iam_member.search_cf_inbox_messages_publisher,
   ]
 }
 
