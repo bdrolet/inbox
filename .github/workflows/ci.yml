@@ -39,12 +39,15 @@ jobs:
         run: ruff format --check .
 
       - name: Type check
-        run: mypy clients/ services/ handlers/ models/ repo/ main.py
+        run: mypy clients/ services/ handlers/ models/ repo/ api/ main.py
 
       - name: Tests
         run: pytest tests/ -q
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/inbox_test
+
+      - name: Published schema is current
+        run: python scripts/export_openapi.py --check
 
       - uses: hashicorp/setup-terraform@v3
         with:
