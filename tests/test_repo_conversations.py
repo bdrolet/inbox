@@ -221,3 +221,37 @@ def test_handle_counts(db):
     ]
     only = cm.handle_counts(db, handle=DANA, channels=["imessage"], limit=10, offset=0)
     assert [r["channel"] for r in only] == ["imessage"]
+
+
+def test_handle_counts_for_one_handle_on_two_channels(db):
+    other = "tel:+15555550102"
+    imsg = factories.conversation(db)
+    wa = factories.conversation(db, channel="whatsapp", participants=[DANA])
+    theirs = factories.conversation(db, participants=[other])
+    factories.message(db, imsg, occurred_at=t(9))
+    factories.message(db, wa, occurred_at=t(10), channel="whatsapp")
+    factories.message(db, theirs, occurred_at=t(11))
+    rows = cm.handle_counts(db, handle=DANA, channels=None, limit=10, offset=0)
+    assert [(r["handle"], r["channel"]) for r in rows] == [
+        (DANA, "whatsapp"),
+        (DANA, "imessage"),
+    ]
+    assert cm.handle_counts(db, handle=other, channels=None, limit=10, offset=0)[0]["handle"] == (
+        other
+    )
+
+
+def test_handle_counts_for_one_handle_can_use_the_participants_index(db, monkeypatch):
+    seen: list[str] = []
+    execute = db.execute
+
+    def explain(sql, params=()):
+        if "unnest(c.participants)" in sql:
+            db.execute("SET LOCAL enable_seqscan = off")
+            plan = execute("EXPLAIN " + sql, params).fetchall()
+            seen.extend(str(next(iter(row.values()))) for row in plan)
+        return execute(sql, params)
+
+    monkeypatch.setattr(db, "execute", explain)
+    cm.handle_counts(db, handle=DANA, channels=None, limit=10, offset=0)
+    assert any("conversations_participants" in line for line in seen)

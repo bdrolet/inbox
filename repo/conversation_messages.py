@@ -254,8 +254,10 @@ def handle_counts(
     where = ["c.kind = 'direct'"]
     params: list[Any] = []
     if handle is not None:
-        where.append("h.handle = %s")
-        params.append(handle)
+        # The containment test lets the planner use the GIN index on
+        # participants; the equality keeps only that handle's unnested row.
+        where.append("c.participants @> ARRAY[%s]::text[] AND h.handle = %s")
+        params.extend([handle, handle])
     if channels is not None:
         where.append("c.channel = ANY(%s::text[])")
         params.append(channels)
