@@ -9,8 +9,8 @@ import re
 ME = "me"
 
 _LINKEDIN_URL = re.compile(r"linkedin\.com/in/([^/?#\s]+)", re.IGNORECASE)
-_WA_PHONE = re.compile(r"(\d+)@s\.whatsapp\.net", re.IGNORECASE)
-_WA_LID = re.compile(r"(\d+)@lid", re.IGNORECASE)
+_WA_PHONE = re.compile(r"\+?(\d+)(?::\d+)?@s\.whatsapp\.net", re.IGNORECASE)
+_WA_LID = re.compile(r"(\d+)(?::\d+)?@lid", re.IGNORECASE)
 
 
 def _bad() -> ValueError:
@@ -35,39 +35,56 @@ def _phone(raw: str) -> str:
     return f"tel:+{digits}"
 
 
-def normalize(raw: str) -> str:
-    s = raw.strip()
-    if not s:
-        raise _bad()
-    low = s.lower()
-    if low.startswith("tel:"):
-        return _phone(s[4:])
-    if low.startswith("mailto:"):
-        rest = s[7:].strip().lower()
-        if not rest:
-            raise _bad()
-        return f"mailto:{rest}"
-    if low.startswith("linkedin:"):
-        rest = s[9:].strip().lower()
-        if not rest:
-            raise _bad()
-        return f"linkedin:{rest}"
-    if low.startswith("whatsapp:"):
-        rest = s[9:].strip().lower()
-        if not rest:
-            raise _bad()
-        return f"whatsapp:{rest}"
-    if low == ME:
-        return ME
-    m = _LINKEDIN_URL.search(s)
-    if m:
-        return f"linkedin:{m.group(1).lower()}"
+def _jid(s: str) -> str | None:
     m = _WA_PHONE.fullmatch(s)
     if m:
         return _phone(m.group(1))
     m = _WA_LID.fullmatch(s)
     if m:
         return f"whatsapp:{m.group(1)}"
+    return None
+
+
+def _linkedin(s: str) -> str | None:
+    m = _LINKEDIN_URL.search(s)
+    if m:
+        return f"linkedin:{m.group(1).lower()}"
+    return None
+
+
+def normalize(raw: str) -> str:
+    s = raw.strip()
+    low = s.lower()
+    if low.startswith("tel:"):
+        return _phone(s[4:])
+    if low.startswith("mailto:"):
+        rest = s[7:].strip().lower()
+        if "@" not in rest:
+            raise _bad()
+        return f"mailto:{rest}"
+    if low.startswith("linkedin:"):
+        rest = s[9:].strip()
+        found = _linkedin(rest)
+        if found:
+            return found
+        slug = rest.strip("/ \t\n").lower()
+        if not slug or "/" in slug or any(c.isspace() for c in slug):
+            raise _bad()
+        return f"linkedin:{slug}"
+    if low.startswith("whatsapp:"):
+        rest = s[9:].strip()
+        found = _jid(rest)
+        if found:
+            return found
+        digits = rest.lstrip("+")
+        if not digits.isdigit():
+            raise _bad()
+        return f"whatsapp:{digits}"
+    if low == ME:
+        return ME
+    found = _linkedin(s) or _jid(s)
+    if found:
+        return found
     if "@" in s:
         return f"mailto:{low}"
     return _phone(s)

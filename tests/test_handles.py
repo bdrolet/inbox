@@ -19,6 +19,14 @@ CASES = [
     ("whatsapp:123456789012", "whatsapp:123456789012"),
     ("tel:5555550101", "tel:+15555550101"),
     ("linkedin.com/in/dana-okafor", "linkedin:dana-okafor"),
+    ("whatsapp:123456789012@lid", "whatsapp:123456789012"),
+    ("whatsapp:15555550101@s.whatsapp.net", "tel:+15555550101"),
+    ("linkedin:https://www.linkedin.com/in/Dana-Okafor/", "linkedin:dana-okafor"),
+    ("linkedin:dana-okafor/", "linkedin:dana-okafor"),
+    ("linkedin:/Dana-Okafor/", "linkedin:dana-okafor"),
+    ("15555550101:12@s.whatsapp.net", "tel:+15555550101"),
+    ("+15555550101@s.whatsapp.net", "tel:+15555550101"),
+    ("123456789012:4@lid", "whatsapp:123456789012"),
 ]
 
 
@@ -27,7 +35,9 @@ def test_normalize(raw, expected):
     assert normalize(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "tel:", "mailto:", "hello there"])
+@pytest.mark.parametrize(
+    "raw", ["", "   ", "tel:", "mailto:", "linkedin:", "whatsapp:", "mailto:dana", "hello there"]
+)
 def test_bad_handle(raw):
     with pytest.raises(ValueError, match="bad handle") as excinfo:
         normalize(raw)
