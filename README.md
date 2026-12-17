@@ -15,12 +15,17 @@ New emails trigger a Microsoft Graph change notification → Cloud Function (web
 
 Phases 1–4 complete and live. Ready for Phase 5 (bootstrap labels, decommission Cloud Run Job fallback).
 
+## Unified messages
+
+Inbox also stores iMessage, WhatsApp and LinkedIn messages that a Mac agent posts (`POST /agent/ingest`), publishes one `message_received` or `message_sent` event per new message to the `message-events` topic, embeds them, and serves them through `/messages`, `/messages/search`, `/conversations`, `/handles` and `/senders`. Access is by three caller lists (`MESSAGES_READERS`, `MESSAGES_SENDERS`, `MESSAGES_AGENTS`). Plan 1 (store and read) is in code; sending, the agent and the client come in Plans 2 to 5. Email through the common routes is partial until Plan 2. Rollout and operation: [docs/runbooks/messages.md](docs/runbooks/messages.md); design: `docs/superpowers/specs/2026-12-15-unified-messages-design.md`.
+
 ## Project structure
 
 ```
 clients/          # External service connections (Graph API, DB, Claude, bge model, ntfy)
 models/           # Shared type definitions (Message, Category, Classification)
-repo/             # Database read/write (messages, classifications, embeddings, senders, tags)
+repo/             # Database read/write (messages, classifications, embeddings, tags, conversations)
+api/              # FastAPI service inbox-api (search, email, stored messages, agent routes)
 services/         # Business logic (ingestion, embedding, classification, labeling, archiving)
 handlers/         # Multi-service orchestration (pipeline, per-category actions)
 functions/        # Cloud Function entry points (webhook, renew)
