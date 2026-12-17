@@ -16,7 +16,7 @@ On Cloud Run the check fails closed: an identity on no list gets 403 `not allowe
 
 To add an identity, put its bare email in `messages_readers` or `messages_senders` (for example `messages_readers = ["dana@example.com"]` in `terraform.tfvars`) and apply. This matters for other services' accounts: an identity that may invoke `inbox-api` but is on no list (a service account that calls `/search`, say) gets 403 on the message routes until it is added.
 
-The request log carries the method, the route template, the status and the caller, never a path or query string. Cloud Run's own request log does record full URLs, so a handle used in a query string or path (`GET /messages?handle=tel:%2B15555550101`) appears there: treat that log as sensitive.
+The app's own request log carries the method, the route template, the status and the caller, never a path or query string. uvicorn's access log, which would print both, is off (`--no-access-log` in the image's start command; `inbox-redirect` runs the same image with its own `args` in Terraform, which this does not change). Cloud Run's platform request log does record full URLs, so a handle used in a query string or path (`GET /messages?handle=tel:%2B15555550101`) appears there: treat that log as sensitive.
 
 ## Events hold message text
 
