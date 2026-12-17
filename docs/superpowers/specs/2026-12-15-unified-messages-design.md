@@ -24,8 +24,9 @@ The owner wants a message to be one domain object with types: email, a text
 (iMessage or SMS), WhatsApp, LinkedIn. What every message has in common is
 handled the same way for every type; what only one type has (an email's
 subject, recipients, category and drafts) hangs off that type. Email is
-brought up to the same footing as the new channels, not left as the old
-special case beside them.
+served through the same API in the same shape. It is not copied into inbox
+to get there: Outlook already holds every email in both directions, so
+inbox reads it from there on request.
 
 This document covers the inbox side only. It is the first of four projects:
 
@@ -44,13 +45,13 @@ work; "What the clients need" below lists what that means.
 
 ## Goals
 
-- Every iMessage and WhatsApp message on the owner's Mac, in both directions
-  and including group chats, is stored in inbox within about two minutes of
+- Every iMessage (group chats included) and every WhatsApp message in a
+  direct chat on the owner's Mac, in both directions, is stored in inbox within about two minutes of
   arriving.
-- Email is at parity: sent mail is stored as well as received, email has
-  conversations, and it is read, searched, sent and announced through the
-  same routes and events as the other types. What email has beyond the common
-  model keeps working as it does today.
+- Email is read, listed by person, searched and sent through the same
+  routes and in the same shape as the other types, served from Outlook
+  through Graph. What email has beyond the common model keeps working as it
+  does today.
 - Every LinkedIn conversation with news is read and stored, at the pace
   LinkedIn tolerates (see "LinkedIn"), which is slower than two minutes.
 - One API to read conversations and messages, to search them by meaning, and
@@ -71,11 +72,13 @@ work; "What the clients need" below lists what that means.
 - Triage of anything but email: no classification, tags, ntfy pushes or task
   creation for texts, WhatsApp or LinkedIn. Classification stays an email
   feature, exactly as it is.
-- Shared mailboxes and Microsoft 365 groups. Only the primary mailbox is
-  stored, as now; the others stay reachable through the existing live
-  `/search`.
-- Changes in job-search, people or pipelines. Their tables and workers keep
-  running until their own projects move them.
+- A copy of the mailbox. No backfill of email, no stored sent mail, no
+  change to the tables the classifier uses. Inbox keeps storing received
+  mail for classification exactly as now.
+- WhatsApp group chats. They are not read, stored, searched or sent to
+  (the owner's decision). iMessage group chats are stored.
+- Shared mailboxes and Microsoft 365 groups in the common routes. They stay
+  reachable through the existing live `/search`.
 - Uploading attachments. A message records that it has attachments and their
   types; the files stay on the Mac.
 - Deciding whether a message should be sent. Approval is the caller's job.
@@ -102,10 +105,10 @@ work; "What the clients need" below lists what that means.
 - The database is Cloud SQL Postgres 16 with pgvector, database `app`. The
   embedding model is `BAAI/bge-small-en-v1.5` (384 dimensions), loaded today
   only in the `inbox-process` Cloud Function.
-- `message_embeddings.current_label` is set only by human feedback. The
-  classifier's neighbour query reads only rows where it is set
-  (`repo/embeddings.py::retrieve_neighbors`), so embeddings of text messages,
-  which never get a label, cannot reach the classifier.
+- The classifier's tables (`messages`, `message_embeddings`,
+  `classifications`, `tags`) are not altered. Embeddings of the new types
+  live in their own table, so they cannot reach the classifier's neighbour
+  query.
 - The Mac must be awake for anything to be read or sent.
 - WhatsApp goes through the existing third-party bridge (a linked device kept
   up by launchd agent `cloud.drolet.people.whatsapp-bridge`, store in
@@ -148,9 +151,14 @@ inbox event for arrivals. That fixes what inbox's events must carry.
 
 - Inbox stores all messages, not only those of people some client watches.
 - LinkedIn is a channel from the start, alongside iMessage and WhatsApp.
-- A message is one domain object with types, and email is brought to parity
-  with the other types. Email may keep features the others lack, and a common
-  feature that makes no sense for a type may be absent there.
+- A message is one domain object with types. Email may keep features the
+  others lack, and a common feature that makes no sense for a type may be
+  absent there.
+- Email is proxied to Outlook, not copied. The owner first asked for email
+  to be stored at parity, then leaned to this once it was clear what a copy
+  costs: a backfill, keeping it in step with deletes and moves for good, and
+  reworking the classifier's tables while it runs.
+- WhatsApp group chats are skipped.
 - The message skills move to inbox.
 - A background program on the Mac does the reading, on a 120-second pass,
   kept running by launchd.
@@ -200,91 +208,72 @@ And one block of its type's own fields:
 
 The same shape holds in three places:
 
-- **Code**: `models/message.py` has the common type and one detail type per
-  channel. The existing `Message` TypedDict, which is an email, becomes the
-  email case of it; the classifier, sweep and handlers keep working on that
-  case.
+- **Code**: a common message type and one detail type per channel, beside
+  the existing `Message` TypedDict, which is the classifier's stored email
+  and is left as it is. An adapter builds the common type from a Graph
+  message.
 - **API**: a message is a union discriminated by `channel`: the common
   fields plus the one block named after its channel. A conversation and a
-  send are the same for every type.
-- **Storage**: below.
+  send are the same for every type. Ids are opaque strings; an email's
+  encodes its immutable Graph id, since most email has no row in inbox.
+- **Storage**: below, for the three types that have no server of their own.
 
 The rule for a feature is: if it makes sense for every type it lives on the
 common routes and is built once (read, list by handle, search, send, cancel,
-events, conversations). If it makes sense for one type it lives on that
-type's routes (email's drafts, attachments, reply-all, live mailbox search,
+conversations). If it makes sense for one type it lives on that type's
+routes (email's drafts, attachments, reply-all, mailbox and group search,
 labels, redirect links). A common feature a type cannot support answers 422
 with the reason, never silently differently.
 
 ### Storage
 
-Every type goes in the existing `messages` table (call). It was built for this: it
-has a `source` column and a `UNIQUE (source, external_id)` key, and the
-architecture doc planned other channels into it. `source` is the channel:
-`email` rows stay as they are, new rows are `imessage`, `whatsapp` or
-`linkedin`.
+iMessage, WhatsApp and LinkedIn messages are stored in tables of their own
+(call). The existing `messages`, `message_embeddings`, `classifications` and
+`tags` tables are the classifier's and are not altered, so nothing in the
+email pipeline can change.
 
-New columns on `messages`, all nullable so email rows are untouched:
-
-| Column | Meaning |
-|---|---|
-| `direction` | `in` or `out`. Existing email rows, all inbound, are set to `in` by the migration. |
-| `conversation_id` | The conversation the message belongs to. |
-| `has_attachments` | True when the message carried files. |
-| `kind` | `text`, `reaction` (a tapback or emoji reaction), `system` (a group rename, someone joined). Null means `text`. |
-| `send_id` | The queued send this outbound message was matched to, if any. |
-| `ingested_at` | When inbox stored it. |
-
-`sender` holds the sender's handle (the owner's own for `out`), `body` the
-text, `received_at` the time the message was sent or received, `external_id`
-the channel's own id (the iMessage GUID, the WhatsApp message id), `raw` only
-non-text metadata (attachment types, edit and unsend marks), never a second
-copy of the text. Fields of one type only (the tables above) go in a
-`details` JSON column with a typed model per channel (call), except email's
-`subject` and `thread_id`, which are columns already.
-
-New table `conversations`:
+`conversations`:
 
 | Column | Meaning |
 |---|---|
 | `id` | UUID. |
-| `source` | `email`, `imessage`, `whatsapp` or `linkedin`. |
-| `external_id` | The chat's own id (chat GUID, chat JID). Unique with `source`. |
-| `kind` | `direct` or `group`. |
+| `channel` | `imessage`, `whatsapp` or `linkedin`. |
+| `external_id` | The chat's own id (chat GUID, chat JID, thread id). Unique with `channel`. |
+| `kind` | `direct` or `group` (iMessage only; a WhatsApp group is never stored). |
 | `name` | A group's name; null for a direct chat. |
 | `participants` | The other parties' handles, normalised (below). |
 | `last_message_at` | Kept current on ingest. |
 
-New table `sends` (the outbound queue; see "Sending").
+`conversation_messages`: the common fields of the message model, the
+channel's own id unique with `channel`, a `details` JSON column with a typed
+model per channel for the type's own fields, and `raw` for non-text metadata
+only (attachment types, edit and unsend marks), never a second copy of the
+text.
 
-New table `agent_state`: one row per channel with the Mac service's latest
-heartbeat (`state`, `reason`, `sending`, `last_pass_at`, `detail`).
+`conversation_message_embeddings`: one row per embedded message.
+
+`sends` (the outbound queue; see "Sending"), for every type including email.
+
+`agent_state`: one row per channel with the Mac service's latest heartbeat
+(`state`, `reason`, `sending`, `last_pass_at`, `detail`).
 
 **Handles are normalised once, on ingest**: phone numbers to E.164, email
 addresses lowercased, WhatsApp ids to the phone number when the bridge's
 `whatsmeow_lid_map` gives one (the pipelines worker does this today). A
-handle is stored as `tel:+15551234567`, `mailto:dana@example.com` or
-`linkedin:dana-okafor` (the profile's slug) (call),
-so a client can ask for a person's messages across channels with the same
-strings. Existing email rows hold a bare address in `sender`; the builder
-either rewrites them to handles in the migration or matches at query time,
-as long as the API speaks handles for every type.
-
-**Every existing reader of `messages` is audited** for an implicit "this is
-email" assumption and given a `source = 'email'` filter where it has one:
-`repo/messages.py::search_messages` (the `/search` `db` mode),
-`scripts/bootstrap_labels.py`, and anything the audit finds. The email
-pipeline, sweep and classifier must behave exactly as before; a test proves
-the classifier's neighbours never include a text.
+handle is written `tel:+15551234567`, `mailto:dana@example.com` or
+`linkedin:dana-okafor` (the profile's slug) (call), so a client can ask for
+a person's messages across types with the same strings. The email adapter
+turns addresses into `mailto:` handles on the way out.
 
 ### Semantic search
 
-Email search in inbox is not semantic today: `/search` is Outlook's keyword
-search or a substring match on stored mail, and embeddings serve only the
-classifier. So this is new for every channel.
+Graph does not offer this. Its mail search is keyword search (KQL, 25
+results a page, the owner's own mailbox); semantic search over mail exists
+only inside Microsoft 365 Copilot, which needs a paid licence, and the
+Copilot Retrieval API covers SharePoint, OneDrive and connectors, not mail.
 
-- Every stored text of kind `text` with a non-empty body gets a row in
-  `message_embeddings`, with `current_label` null forever.
+- Every stored message of kind `text` with a non-empty body gets an
+  embedding (`BAAI/bge-small-en-v1.5`, the model inbox already uses).
 - A text on its own is often too short to mean anything ("yes", "see you
   then"). The text embedded for a message is the message preceded by up to
   the three messages before it in the same conversation, within 30 minutes,
@@ -295,18 +284,20 @@ classifier. So this is new for every channel.
   loads the model. `inbox-process` has a single Pub/Sub trigger on
   `inbox-messages`, so the builder chooses between an attribute on that topic
   (as `sentitems` is routed today) and a second function from the same source
-  on a new topic.
-- The classifier's neighbour query reads only labelled rows. With hundreds of
-  thousands of unlabelled text embeddings in the same index it would get slow
-  or return too few, so labelled rows get their own partial index and the
-  classifier's query is checked against it. A message is searchable by
-  keyword at once and by meaning within about a minute.
+  on a new topic. A message is searchable by keyword at once and by meaning
+  within about a minute.
 - The query is embedded in `inbox-api`, which loads the model lazily on the
   first search (the image already installs `sentence-transformers`). The
   builder sizes the service's memory for it and may instead put query
   embedding behind a small internal route on the function if the API's cold
   start suffers; the API contract does not change either way.
-- Search covers stored email too, from the embeddings it already has.
+- **Email in a search.** Received mail that inbox has stored for
+  classification already has embeddings, so a semantic search includes it,
+  read-only, from the classifier's tables. Everything else in the mailbox
+  (older mail, sent mail) is reached by keyword through Graph. So for email
+  a `semantic` search covers received mail since inbox went live, a
+  `keyword` search covers the whole mailbox, and `hybrid` merges the two;
+  each result says which it came from.
 
 ### API
 
@@ -343,7 +334,8 @@ on `received_at` and a `limit`.
 
 - `POST /messages/send` — `{channel, to | conversation_id, text, subject,
   idempotency_key, not_before, expires_at}`. `to` is a handle; `conversation_id` sends
-  into an existing conversation (the only way to send to a group).
+  into an existing conversation (the only way to send to an iMessage group;
+  a WhatsApp group cannot be sent to).
   `idempotency_key` is required: a repeat with the same key returns the first
   send and queues nothing. Answers 202 with the send (`id`, `status`).
   `expires_at` is optional and defaults to 24 hours after `not_before` (or
@@ -428,33 +420,27 @@ stopped; a runaway client is held to the ceiling and visible in `GET
 owner's contacts needs a stop that does not depend on every client being
 correct.
 
-### Email at parity
+### Email through the same API
 
-What changes for email, and what does not.
-
-- **Sent mail is stored.** `handlers/sent.py` today publishes `email_sent`
-  and stores nothing. It now also stores the message (`direction` `out`,
-  recipients in its details) and embeds it. Sent mail is never classified,
-  tagged, filed or pushed to the phone.
-- **Email has conversations.** A `conversations` row per Outlook
-  conversation id, participants the addresses on its messages.
-- **The generic events are published for email too**: `message_received` and
-  `message_sent` on `message-events`. The existing `email-events`
-  (`email_classified`, `label_applied`, `email_sent`, `email_bounced`) are
-  unchanged; tasks, schedule, people and pipelines depend on them, and they
-  carry what only email has.
-- **A sent email is matched to its send** by the Graph id the send recorded,
-  as a text is matched by the channel's id.
-- **History is backfilled** from the primary mailbox through Graph, both
-  directions, every folder but Drafts and Deleted Items (call), as iMessage's
-  is from `chat.db`. Backfilled mail is stored and embedded only: nothing is
-  classified, tagged, moved or announced, and mail already stored is left as
-  it is.
-- **Reading by id works both ways.** `GET /messages/{id}` takes inbox's id;
-  the existing `/emails/{graph id}` stays for the live copy and attachments.
-- **Unchanged**: the classification pipeline, tags, the morning sweep,
-  grooming, ntfy, the redirector, the `/emails` routes, `/search`, and the
-  human-label invariant on embeddings.
+- **Read and list.** `GET /messages?handles=mailto:...` and `GET
+  /messages/{id}` for an email are answered from Graph (a search by
+  participant, a fetch by id) and returned in the common shape with the
+  email block. `GET /conversations/{id}/messages` for an email is the
+  Outlook conversation. A request that spans types is answered from the
+  database for the stored types and from Graph for email, merged by time.
+  It is about a second slower than the stored types. When Graph is
+  unavailable a request that includes email fails with a 503 naming email;
+  one that asks only for stored types is unaffected.
+- **Send.** The common send route, as described under "API".
+- **Events.** Email keeps its own, unchanged: `email_classified`,
+  `email_sent`, `email_bounced` and `label_applied` on `email-events`. The
+  generic `message_received` and `message_sent` are published only for the
+  stored types; `message_send_finished` is published for an email send too.
+- **Not in the common routes**: per-handle counts for email (Graph has no
+  cheap count), shared mailboxes and groups, drafts, attachments.
+- **Unchanged**: the classification pipeline and its tables, tags, the
+  morning sweep, grooming, ntfy, the redirector, the `/emails` routes and
+  `/search`.
 
 ### LinkedIn
 
@@ -592,7 +578,8 @@ shared interpreter is ever granted anything.
   Access`, `no Automation permission`).
 - **LinkedIn**: see "LinkedIn" above. It needs no permission from the
   helper.
-- **WhatsApp**: reads the bridge's `messages.db` and `whatsapp.db` read-only,
+- **WhatsApp**: direct chats only; a group chat's rows are skipped before
+  anything leaves the Mac. Reads the bridge's `messages.db` and `whatsapp.db` read-only,
   sends through `127.0.0.1:18765`; a closed port is `down`, `bridge down`.
   Carried over from `pipelines/client/packages/worker/src/channels/whatsapp.ts`.
 - **State**: `<config dir>/agent-state.json` with cursors and in-flight
@@ -612,8 +599,8 @@ shared interpreter is ever granted anything.
 - **iMessage**: `inbox-agent backfill --channel imessage` reads all of
   `chat.db` from the start, through the same ingest route with `backfill:
   true` (stored and embedded, no events).
-- **WhatsApp**: the bridge only has what WhatsApp synced to the linked
-  device. The full history is in the WhatsApp Mac app's own database, which
+- **WhatsApp** (direct chats only): the bridge only has what WhatsApp synced
+  to the linked device. The full history is in the WhatsApp Mac app's own database, which
   the people repo imports today (`clients/whatsapp_local.py`,
   `services/whatsapp_export.py`). The backfill reads that database with
   people's code, moved as the iMessage code is (call). A message present in
@@ -676,10 +663,9 @@ channels, directions, outcomes and fixed reasons only.
 
 ### Rollout
 
-1. Schema, API and the embed route deploy with nothing calling them. Email
-   moves onto the model here: the migration, sent mail stored, the generic
-   events, then the mailbox backfill. Nothing on the Mac is needed for this
-   step.
+1. Schema, API and the embed route deploy with nothing calling them. The
+   email adapter and email sends through the common route come here too;
+   nothing on the Mac is needed for this step.
 2. The Mac service runs read-only (`INBOX_AGENT_SEND` unset) beside the
    pipelines worker. Both read; nothing is double-sent because inbox has no
    sends queued.
@@ -716,11 +702,10 @@ never send the same message: each sends only what its own service queued.
 - **Claude in the ingest path for LinkedIn.** The extraction needs the
   Anthropic key where it runs; today only the processor function has it. The
   builder runs extraction there or gives `inbox-api` the secret.
-- **The email pipeline is live.** Changing the table and the `Message` type
-  under a running classifier is the riskiest part of the cloud side. The
-  migration only adds columns and backfills them; the email tests run
-  unchanged before any new channel is added.
-- **Embedding volume.** A full history across four types may be several
+- **Email depends on Graph at request time.** A client that used to read its
+  own copy (pipelines) now waits on Outlook and fails when it is down. That
+  is the price of not keeping a copy.
+- **Embedding volume.** A full history across three stored types may be several
   hundred thousand messages. The embed route works in batches and the backfill can run for
   hours without blocking live reads.
 - **WhatsApp ids across the two sources** (above).
