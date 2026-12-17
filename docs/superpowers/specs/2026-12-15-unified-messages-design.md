@@ -152,7 +152,8 @@ inbox event for arrivals. That fixes what inbox's events must carry.
   with the other types. Email may keep features the others lack, and a common
   feature that makes no sense for a type may be absent there.
 - The message skills move to inbox.
-- A command-line service on the Mac does the reading, on a 120-second pass.
+- A background program on the Mac does the reading, on a 120-second pass,
+  kept running by launchd.
 - Search is semantic.
 - Other services read, send and search through inbox, and their own storage
   is removed (in their own projects).
@@ -536,6 +537,14 @@ A subscriber fetches the text with `GET /messages/{id}`. Events are published
 only for messages ingested live; a backfill publishes none.
 
 ### The Mac service
+
+In macOS terms this is a **launchd agent**: a per-user background job that
+launchd starts at login and restarts if it exits. It is an agent and not a
+daemon because a daemon runs as root outside the login session, where it
+could neither read the owner's `chat.db` nor drive Messages. This document
+calls it "the Mac service"; its program is `inbox-agent`, which is also an
+ordinary command-line tool when run by hand (`--once`, `status`,
+`backfill`).
 
 A Python package in the inbox repo, `agent/` (call), with its own small
 dependency set (no torch, no database driver): it talks to inbox only through
