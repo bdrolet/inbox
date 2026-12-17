@@ -25,8 +25,10 @@ CONTEXT = 2
 class SearchRequest(BaseModel):
     query: str
     mode: Literal["semantic", "keyword", "hybrid"] = "semantic"
-    channels: list[Channel] | None = None
-    handles: list[str] | None = None
+    # Omitted means every channel or everyone; an empty list is refused, so it
+    # can never widen a search to everyone's messages.
+    channels: list[Channel] | None = Field(default=None, min_length=1)
+    handles: list[str] | None = Field(default=None, min_length=1)
     after: AwareDatetime | None = None
     before: AwareDatetime | None = None
     limit: int = Field(default=20, ge=1, le=50)

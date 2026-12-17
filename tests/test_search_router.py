@@ -70,6 +70,8 @@ def test_keyword_mode_does_not_encode(client, db, monkeypatch):
         {"query": "x", "limit": 0},
         {"query": "x", "channels": ["fax"]},
         {"query": "x", "before": "2026-12-01T09:00:00"},
+        {"query": "x", "channels": []},
+        {"query": "x", "handles": []},
         {},
     ],
 )

@@ -275,3 +275,10 @@ def test_ef_search_is_raised_for_the_query_and_does_not_leak(db):
 def test_request_validation(body):
     with pytest.raises(ValidationError):
         SearchRequest.model_validate(body)
+
+
+@pytest.mark.parametrize("field", ["channels", "handles"])
+def test_an_empty_list_is_refused_not_treated_as_unset(field):
+    with pytest.raises(ValidationError):
+        SearchRequest.model_validate({"query": "x", field: []})
+    assert getattr(SearchRequest.model_validate({"query": "x"}), field) is None
