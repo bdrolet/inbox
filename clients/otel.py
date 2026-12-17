@@ -30,8 +30,13 @@ try:
 except ImportError:  # < 1.46
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+# The SDK's handler always put code.file.path, code.function.name and
+# code.line.number on a record; instrumentation-logging's does only when asked.
+_handler_kwargs: dict[str, bool] = {}
 try:
     from opentelemetry.instrumentation.logging.handler import LoggingHandler
+
+    _handler_kwargs = {"log_code_attributes": True}
 except ImportError:  # an instrumentation-logging release older than its handler module
     from opentelemetry.sdk._logs import (  # type: ignore[attr-defined,assignment,no-redef]
         LoggingHandler,
@@ -180,7 +185,7 @@ def setup_telemetry(service_name: str) -> None:
         BatchLogRecordProcessor(OTLPLogExporter(endpoint=f"{endpoint}/v1/logs", headers=headers))
     )
     set_logger_provider(log_provider)
-    logging.getLogger().addHandler(LoggingHandler(logger_provider=log_provider))
+    logging.getLogger().addHandler(LoggingHandler(logger_provider=log_provider, **_handler_kwargs))
 
     logger.debug("OTel telemetry configured for service=%s endpoint=%s", service_name, endpoint)
 

@@ -48,7 +48,7 @@ _SETUP_SCRIPT = textwrap.dedent(
         def export(self, batch):
             for item in batch:
                 record = getattr(item, "log_record", item)
-                exported.append(record.body)
+                exported.append((record.body, dict(record.attributes or {})))
 
         def force_flush(self, timeout_millis=30_000):
             return True
@@ -67,7 +67,12 @@ _SETUP_SCRIPT = textwrap.dedent(
     logging.getLogger("otel-test").warning("one log line")
     otel.flush()
     handlers[0]._logger_provider.force_flush()
-    assert exported == ["one log line"], exported
+    assert [body for body, _ in exported] == ["one log line"], exported
+    # The code location the SDK's handler always added stays on every record.
+    attributes = exported[0][1]
+    assert attributes.get("code.function.name") == "<module>", attributes
+    assert attributes.get("code.file.path") == "<string>", attributes
+    assert isinstance(attributes.get("code.line.number"), int), attributes
     print("ok")
     """
 )
