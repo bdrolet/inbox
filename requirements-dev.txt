@@ -19,3 +19,5 @@ functions-framework>=3.0  # tests import main.py (pulls cloudevents)
 opentelemetry-sdk>=1.24
 opentelemetry-exporter-otlp-proto-http>=1.24
 psycopg[binary]>=3.1  # tests/test_pipeline_repair.py imports the real repo/ modules
+pg8000>=1.31  # tests/conftest.py: the production driver wrapper
+pydantic>=2

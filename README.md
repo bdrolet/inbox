@@ -97,6 +97,19 @@ rm /tmp/msal_cache.json
 
 Runs the full pipeline (fetch → normalize → embed → classify → store → dispatch) against a real email — the closest local equivalent to the processor Cloud Function. Without `--message-id` it picks the most recent unprocessed email from the Inbox. Leave `GCP_PROJECT_ID` unset so Graph auth uses the interactive device-code flow; the `email_classified` publish fails soft as a result. See the `testing-inbox-pipeline` skill for required `.env` vars and gotchas.
 
+### Run the tests
+
+```bash
+.venv/bin/pytest tests/ -q
+```
+
+Database tests run on both drivers (psycopg and pg8000) against a throwaway pgvector database, and are skipped without `TEST_DATABASE_URL`. The database name must end in `_test`; its tables are truncated before each test.
+
+```bash
+docker run -d --name inbox-test-db -p 54329:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=inbox_test pgvector/pgvector:pg16
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:54329/inbox_test
+```
+
 ## Deployment
 
 Infrastructure is managed with Terraform. Terraform state is stored remotely in GCS (`bens-project-462804-tf-state`). Secrets are stored in GCP Secret Manager and injected at runtime.

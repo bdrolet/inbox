@@ -15,6 +15,7 @@ functions-framework>=3.0
 psycopg>=3.1
 pg8000>=1.31
 pgvector>=0.2
+pydantic>=2
 cloud-sql-python-connector>=1.7.0
 
 # Embeddings (Phase 2)
