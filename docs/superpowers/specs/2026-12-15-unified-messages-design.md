@@ -301,72 +301,97 @@ Copilot Retrieval API covers SharePoint, OneDrive and connectors, not mail.
 
 ### API
 
-All under `inbox-api`, typed request and response models, behind Cloud Run
-IAM as today. Times are aware UTC. Lists page with `before`/`after` cursors
-on `received_at` and a `limit`.
+All under `inbox-api`, behind Cloud Run IAM as today. Every route has typed
+request and response models and an explicit operation id, and the service
+publishes its OpenAPI schema so a client can generate its types (pipelines
+does this already for its own API). Times are aware UTC. Lists are newest
+first and page with a `before` cursor and a `limit`. Ids are opaque and safe
+to put in a URL as they are (an email's Graph id contains `/`, `=` and `+`,
+which the email skills have to encode by hand today; the common routes
+never hand one out raw).
 
-**Read**
+Five resources, each at the top level so no path can be mistaken for an id:
 
-- `GET /conversations` — filter by `channel`, `handle`, `since`; newest
-  first. Each has its participants, kind, name, last message time and count.
-- `GET /conversations/{id}/messages` — a conversation's messages, newest
-  first.
-- `GET /messages` — messages with any of `handles` (repeatable), optionally
-  narrowed by `channels`, `direction`, `after`, `before`, and `include_groups`
-  (default false: only direct conversations). This is "everything between me
-  and this person" for a client that knows the person's handles.
-- `GET /messages/{id}` — one message with its conversation.
-- `GET /messages/handles` and `GET /messages/handles/{handle}` — per handle
-  and channel: message counts in and out, first and last message time. People
-  shows these counts on a person today from its own tables.
+**Messages**
 
-**Search**
+| Route | Does |
+|---|---|
+| `GET /messages` | Messages with any of `handle` (repeatable), narrowed by `channel` (repeatable), `direction`, `after`, `before`, `include_groups` (default false). "Everything between me and this person", across types. At least one `handle` is required; this is not a firehose. |
+| `GET /messages/{id}` | One message with its conversation and, with `context=n`, the n messages either side. |
+| `POST /messages/search` | `{query, mode, channels, handles, after, before, limit}`. `mode` is `semantic` (default), `keyword` or `hybrid`. Each result is a message with its conversation, where the hit came from (meaning or keyword), a score when by meaning, and two messages of context either side. |
 
-- `POST /messages/search` — `{query, mode, channels, handles, after, before,
-  limit}`. `mode` is `semantic` (default), `keyword` (a case-insensitive
-  match on the text) or `hybrid` (both, merged). Each result is a message
-  with its conversation, a similarity score when semantic, and the two
-  messages either side of it as context.
-- The existing `POST /search` (Outlook's live search and the `db` mode) is
-  unchanged.
+**Conversations** (the stored types; an email thread is reached from one of
+its messages)
 
-**Send**
+| Route | Does |
+|---|---|
+| `GET /conversations` | Filter by `channel`, `handle`, `since`. Each has participants, kind, name, last message time and count. |
+| `GET /conversations/{id}` | One conversation. |
+| `GET /conversations/{id}/messages` | Its messages. Works for an email thread's id too. |
 
-- `POST /messages/send` — `{channel, to | conversation_id, text, subject,
-  idempotency_key, not_before, expires_at}`. `to` is a handle; `conversation_id` sends
-  into an existing conversation (the only way to send to an iMessage group;
-  a WhatsApp group cannot be sent to).
-  `idempotency_key` is required: a repeat with the same key returns the first
-  send and queues nothing. Answers 202 with the send (`id`, `status`).
-  `expires_at` is optional and defaults to 24 hours after `not_before` (or
-  after the request) (call): a send not claimed by then becomes `expired`
-  and is never sent, so a text queued while the Mac was asleep for days does
-  not go out late.
-  - `imessage`, `whatsapp`, `linkedin`: queued for the Mac service.
-  - `email`: the same contract, carried out by inbox itself through the
-    existing Graph code. `subject` is required; an `email` block may add
-    `cc`, `bcc`, `from_address` (an alias or shared mailbox, default
-    `DEFAULT_FROM_ADDRESS`) and `in_reply_to` (a message id, for a threaded
-    reply). With no `not_before` it is sent at once. With one it stays
-    `queued` and cancellable until then, and a Cloud Task sends it at that
-    time (call: inbox has no deferred work today, and this is what lets a
-    client use one "send in ten seconds unless I cancel" for every type
-    instead of keeping its own timer for email). Drafts for review and
-    attachments stay on the `/emails` routes. Replies, drafts and attachments stay on the existing `/emails`
-    routes.
-- `GET /messages/sends/{id}` — status `queued`, `claimed`, `sent`, `failed`,
-  `unknown`, `cancelled` or `expired`, a short fixed `reason`, and `message_id` once the
-  sent message has been read back.
-- `DELETE /messages/sends/{id}` — cancels a send still `queued` (409 once
-  claimed).
-- `GET /messages/senders` — per channel, the Mac service's state: `ok`,
-  `paused`, `down` or `silent` (no heartbeat for 10 minutes), a reason,
-  whether sending is on, and how many sends are waiting.
+**Sends**
 
-**Mac service routes** (`/agent/...`): `ingest`, `claim`, `report`, `touch`,
-`heartbeat`. These alone check the caller: the token's email must be the Mac
-service's own service account (call), because Cloud Run IAM cannot separate
-"may read messages" from "may claim sends" on one service.
+| Route | Does |
+|---|---|
+| `POST /sends/preview` | Takes a send's body, queues nothing, and answers where it would go: the existing conversation and its last few messages or "new conversation", whether that type's sender is up, and for LinkedIn roughly when its turn would come. 422 for a recipient or type that cannot work. |
+| `POST /sends` | Queue a send. 202 with the send. |
+| `GET /sends` | Filter by `status`, `channel`, `since`, `requested_by`. What is waiting, what failed. |
+| `GET /sends/{id}` | Status `queued`, `claimed`, `sent`, `failed`, `unknown`, `cancelled` or `expired`, a fixed `reason`, and `message_id` once the sent message has been read back. |
+| `DELETE /sends/{id}` | Cancel while `queued`. 409 once claimed. |
+
+The body of a send: `{channel, to | conversation_id, text,
+idempotency_key, not_before, expires_at, email}`.
+
+- `to` is a handle. `conversation_id` sends into an existing conversation,
+  which is the only way to send to an iMessage group. A WhatsApp group
+  cannot be sent to.
+- `idempotency_key` is required. A repeat with the same key returns the
+  first send and queues nothing; the same key with a different body is a
+  409.
+- `not_before` holds the send until then; it stays cancellable.
+- `expires_at` defaults to 24 hours after `not_before` or the request (7
+  days for LinkedIn) (call). A send not claimed by then becomes `expired`
+  and is never sent, so a text queued while the Mac was asleep for days
+  does not go out late.
+- `imessage`, `whatsapp`, `linkedin` are carried out by the Mac service.
+- `email` is carried out by inbox through the existing Graph code. The
+  `email` block holds `subject` (required unless `in_reply_to`), `cc`,
+  `bcc`, `from_address` (an alias or shared mailbox, default
+  `DEFAULT_FROM_ADDRESS`) and `in_reply_to` (a message id: a threaded
+  reply). With no `not_before` it is sent at once; with one, a Cloud Task
+  sends it at that time (call: inbox has no deferred work today, and this
+  is what lets a client use one "send in ten seconds unless I cancel" for
+  every type). Drafts for review, attachments and reply-all stay on the
+  `/emails` routes.
+
+**Senders**
+
+| Route | Does |
+|---|---|
+| `GET /senders` | Per type: `ok`, `paused`, `down` or `silent` (no heartbeat for 10 minutes), a fixed reason, whether sending is on, sends waiting, and when it last read. Email is always listed, `ok` unless Graph sign-in is failing. |
+
+**Handles**
+
+| Route | Does |
+|---|---|
+| `GET /handles` | Per handle and type: messages in and out, first and last message time. Stored types only. |
+| `GET /handles/{handle}` | The same for one handle. People shows these counts on a person today from its own tables. |
+
+**Unchanged**: `/emails/...` and `/search`, which stay email's own routes.
+
+**Mac service routes** (`/agent/...`): `ingest`, `linkedin/inbox`,
+`linkedin/thread`, `claim`, `report`, `touch`, `heartbeat`. Not in the
+published schema.
+
+**Who may call what.** Cloud Run IAM decides who may call `inbox-api` at
+all, and cannot tell one route from another. Today every invoker may use
+every route, which was fine when the routes were email search and send.
+With these routes, an invoker could read every text and send as the owner.
+So the new routes check the caller's identity (the token's email, which
+Cloud Run has already verified) against three lists set in Terraform
+(call): who may read messages, who may send, and the Mac service's own
+account for `/agent/...`. A caller on none of them gets a 403. The existing
+email routes keep today's behaviour.
 
 ### Sending
 
@@ -415,8 +440,7 @@ breaker: it is checked before claiming, so at the ceiling nothing more is
 claimed, the rest stay `queued` and go out as the hour rolls on, and the
 channel reads `paused`, `ceiling` until then. Nothing already claimed is
 affected. A large legitimate batch (pipelines' party invites) is slowed, not
-stopped; a runaway client is held to the ceiling and visible in `GET
-/messages/senders`. One API that any authorised service can use to text the
+stopped; a runaway client is held to the ceiling and visible in `GET /senders`. One API that any authorised service can use to text the
 owner's contacts needs a stop that does not depend on every client being
 correct.
 
@@ -556,7 +580,7 @@ and people are not woken for every text). Published for all four types.
 - Events are published only for messages ingested live; a backfill
   publishes none.
 - Not published: edits and unsends of a message, and changes in a sender's
-  state (a client reads `GET /messages/senders`).
+  state (a client reads `GET /senders`).
 
 ### The Mac service
 
@@ -650,8 +674,7 @@ shared interpreter is ever granted anything.
 
 Not built here, but the API above is shaped by it:
 
-- **Job-search**: `POST /messages/send` with an idempotency key, `GET
-  /messages/sends/{id}`.
+- **Job-search**: `POST /sends` with an idempotency key, `GET /sends/{id}`.
 - **People**: the read and search routes for its text-message skills, send
   for `staging-text-message`, and the per-handle counts.
 - **Pipelines**: `message_received` and `message_sent` with the handle and
@@ -659,8 +682,7 @@ Not built here, but the API above is shaped by it:
   someone in a funnel and act on it without a fetch;
   `GET /messages?handles=` for the history its writer and its screens show;
   send with an idempotency key, cancel for its undo, `message_send_finished`
-  and `send_id` on the read-back so it can mark its draft sent; `GET
-  /messages/senders` for its `sender:<channel>` queue items.
+  and `send_id` on the read-back so it can mark its draft sent; `GET /senders` for its `sender:<channel>` queue items.
 
 ### Claude Code skills, agents and the client command
 
