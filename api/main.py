@@ -4,7 +4,7 @@ from fastapi import FastAPI
 
 import clients.otel as otel
 from api import caller
-from api.routers import agent, emails, search
+from api.routers import agent, conversations, emails, messages, search
 
 # force=True installs a fresh stderr handler even though the Cloud Run/uvicorn
 # runtime configures the root logger first (otherwise basicConfig no-ops and the
@@ -21,3 +21,5 @@ caller.install(app)
 app.include_router(search.router)
 app.include_router(emails.router)
 app.include_router(agent.router)
+app.include_router(messages.router)
+app.include_router(conversations.router)
