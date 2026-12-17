@@ -70,19 +70,28 @@ def _run_sent(notification, context=None):
     run(notification, context=context)
 
 
+def _run_embed(payload, model):
+    from handlers.embed import run
+
+    run(payload, model)
+
+
 @functions_framework.cloud_event
 def process(cloud_event: CloudEvent) -> None:
     data = base64.b64decode(cloud_event.data["message"]["data"]).decode()
     notification = json.loads(data)
     attrs = cloud_event.data["message"].get("attributes", {})
     ctx = extract(attrs)
+    job = attrs.get("job")
     folder = attrs.get("folder", "inbox")  # missing → inbox: in-flight messages during deploy
     # Flush before processing to export a cumulative baseline. Without this,
     # cold-start invocations produce a single OTLP data point (counter=1) and
     # Prometheus increase() requires ≥2 samples to show a non-zero result.
     otel.flush()
     try:
-        if folder == "sentitems":
+        if job == "embed":
+            _run_embed(notification, _get_model())
+        elif folder == "sentitems":
             _run_sent(notification, context=ctx)
         else:
             _run_pipeline(notification, _get_model(), context=ctx)

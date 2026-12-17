@@ -37,6 +37,8 @@ emails_sent_published: metrics.Counter = metrics.NoOpMeter("noop").create_counte
 emails_bounced_published: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 message_events_published: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 messages_ingested: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+messages_embedded: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+embed_lag: metrics.Histogram = metrics.NoOpMeter("noop").create_histogram("noop")
 
 
 def setup_telemetry(service_name: str) -> None:
@@ -50,6 +52,7 @@ def setup_telemetry(service_name: str) -> None:
     global sweep_actions, events_published
     global people_lookup, people_lookup_duration, emails_sent_published
     global emails_bounced_published, message_events_published, messages_ingested
+    global messages_embedded, embed_lag
 
     endpoint = os.environ.get("GRAFANA_OTLP_ENDPOINT")
     if not endpoint:
@@ -133,6 +136,14 @@ def setup_telemetry(service_name: str) -> None:
     messages_ingested = meter.create_counter(
         "inbox.messages.ingested",
         description="Agent-posted messages by channel, direction and outcome (stored/updated/duplicate)",
+    )
+    messages_embedded = meter.create_counter(
+        "inbox.messages.embedded", description="Stored messages embedded, by channel"
+    )
+    embed_lag = meter.create_histogram(
+        "inbox.messages.embed_lag",
+        unit="s",
+        description="Seconds from a message row's creation to its embedding",
     )
 
     # --- Logs ---
