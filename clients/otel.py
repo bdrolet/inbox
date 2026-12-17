@@ -39,6 +39,7 @@ message_events_published: metrics.Counter = metrics.NoOpMeter("noop").create_cou
 messages_ingested: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 messages_embedded: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 embed_lag: metrics.Histogram = metrics.NoOpMeter("noop").create_histogram("noop")
+agent_heartbeats: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 
 
 def setup_telemetry(service_name: str) -> None:
@@ -52,7 +53,7 @@ def setup_telemetry(service_name: str) -> None:
     global sweep_actions, events_published
     global people_lookup, people_lookup_duration, emails_sent_published
     global emails_bounced_published, message_events_published, messages_ingested
-    global messages_embedded, embed_lag
+    global messages_embedded, embed_lag, agent_heartbeats
 
     endpoint = os.environ.get("GRAFANA_OTLP_ENDPOINT")
     if not endpoint:
@@ -144,6 +145,10 @@ def setup_telemetry(service_name: str) -> None:
         "inbox.messages.embed_lag",
         unit="s",
         description="Seconds from a message row's creation to its embedding",
+    )
+
+    agent_heartbeats = meter.create_counter(
+        "inbox.agent.heartbeats", description="Mac agent heartbeats by channel and state"
     )
 
     # --- Logs ---

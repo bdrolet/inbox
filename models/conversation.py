@@ -4,6 +4,23 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 Channel = Literal["email", "imessage", "whatsapp", "linkedin"]
 StoredChannel = Literal["imessage", "whatsapp", "linkedin"]
+AgentState = Literal["ok", "paused", "down"]
+SenderStateName = Literal["ok", "paused", "down", "silent"]
+SenderReason = Literal[
+    "sending off",
+    "ceiling",
+    "no Full Disk Access",
+    "no Automation permission",
+    "Messages not responding",
+    "bridge down",
+    "auth_required",
+    "browser_unavailable",
+    "rate_limited",
+    "browser_busy",
+    "account paused",
+    "no heartbeat",
+    "graph sign-in failing",
+]
 Direction = Literal["in", "out"]
 MessageKind = Literal["text", "reaction", "system"]
 ConversationKind = Literal["direct", "group"]
