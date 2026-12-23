@@ -2,17 +2,45 @@ import logging
 import os
 
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+# OpenTelemetry 1.46 made the logs signal public: `opentelemetry._logs`,
+# `opentelemetry.sdk._logs` and the HTTP `_log_exporter` became deprecated
+# aliases of `opentelemetry.logs`, `opentelemetry.sdk.logs` and `log_exporter`,
+# and `LoggingHandler` left the SDK for opentelemetry-instrumentation-logging.
+# Import from the new homes first and fall back to the old ones, so the
+# versions the requirements allow (>=1.24,<1.47) all work.
+try:
+    from opentelemetry.logs import set_logger_provider
+except ImportError:  # < 1.46
+    from opentelemetry._logs import set_logger_provider
+try:
+    from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
+except ImportError:  # < 1.46
+    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+except ImportError:  # < 1.46
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+# The SDK's handler always put code.file.path, code.function.name and
+# code.line.number on a record; instrumentation-logging's does only when asked.
+_handler_kwargs: dict[str, bool] = {}
+try:
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
+
+    _handler_kwargs = {"log_code_attributes": True}
+except ImportError:  # an instrumentation-logging release older than its handler module
+    from opentelemetry.sdk._logs import (  # type: ignore[attr-defined,assignment,no-redef]
+        LoggingHandler,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +63,11 @@ people_lookup: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop"
 people_lookup_duration: metrics.Histogram = metrics.NoOpMeter("noop").create_histogram("noop")
 emails_sent_published: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 emails_bounced_published: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+message_events_published: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+messages_ingested: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+messages_embedded: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
+embed_lag: metrics.Histogram = metrics.NoOpMeter("noop").create_histogram("noop")
+agent_heartbeats: metrics.Counter = metrics.NoOpMeter("noop").create_counter("noop")
 
 
 def setup_telemetry(service_name: str) -> None:
@@ -47,7 +80,8 @@ def setup_telemetry(service_name: str) -> None:
     global human_feedback, confidence_hist, stage_duration, neighbors_hist
     global sweep_actions, events_published
     global people_lookup, people_lookup_duration, emails_sent_published
-    global emails_bounced_published
+    global emails_bounced_published, message_events_published, messages_ingested
+    global messages_embedded, embed_lag, agent_heartbeats
 
     endpoint = os.environ.get("GRAFANA_OTLP_ENDPOINT")
     if not endpoint:
@@ -124,6 +158,26 @@ def setup_telemetry(service_name: str) -> None:
     emails_bounced_published = meter.create_counter(
         "inbox.emails.bounced.published", description="email_bounced events published"
     )
+    message_events_published = meter.create_counter(
+        "inbox.message_events.published",
+        description="message_received and message_sent events by event, channel and outcome",
+    )
+    messages_ingested = meter.create_counter(
+        "inbox.messages.ingested",
+        description="Agent-posted messages by channel, direction and outcome (stored/updated/duplicate)",
+    )
+    messages_embedded = meter.create_counter(
+        "inbox.messages.embedded", description="Stored messages embedded, by channel"
+    )
+    embed_lag = meter.create_histogram(
+        "inbox.messages.embed_lag",
+        unit="s",
+        description="Seconds from a message row's creation to its embedding",
+    )
+
+    agent_heartbeats = meter.create_counter(
+        "inbox.agent.heartbeats", description="Mac agent heartbeats by channel and state"
+    )
 
     # --- Logs ---
     log_provider = LoggerProvider(resource=resource)
@@ -131,7 +185,7 @@ def setup_telemetry(service_name: str) -> None:
         BatchLogRecordProcessor(OTLPLogExporter(endpoint=f"{endpoint}/v1/logs", headers=headers))
     )
     set_logger_provider(log_provider)
-    logging.getLogger().addHandler(LoggingHandler(logger_provider=log_provider))
+    logging.getLogger().addHandler(LoggingHandler(logger_provider=log_provider, **_handler_kwargs))
 
     logger.debug("OTel telemetry configured for service=%s endpoint=%s", service_name, endpoint)
 

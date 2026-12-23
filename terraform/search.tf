@@ -37,3 +37,24 @@ resource "google_secret_manager_secret_iam_member" "search_cf_azure" {
   member    = "serviceAccount:${google_service_account.search_cf.email}"
 }
 
+
+# inbox-api (runs as search_cf) publishes message events and embed jobs.
+resource "google_pubsub_topic_iam_member" "search_cf_message_events_publisher" {
+  topic  = google_pubsub_topic.message_events.name
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:${google_service_account.search_cf.email}"
+}
+
+resource "google_pubsub_topic_iam_member" "search_cf_inbox_messages_publisher" {
+  topic  = google_pubsub_topic.inbox_messages.name
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:${google_service_account.search_cf.email}"
+}
+
+# inbox-api reads the Grafana secrets for its metrics.
+resource "google_secret_manager_secret_iam_member" "search_cf_grafana" {
+  for_each  = toset(["grafana-otlp-endpoint", "grafana-otlp-token"])
+  secret_id = data.google_secret_manager_secret.shared[each.key].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.search_cf.email}"
+}

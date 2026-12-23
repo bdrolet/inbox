@@ -25,8 +25,10 @@ def _client(topic: str) -> tuple[pubsub_v1.PublisherClient, str]:
     return _publisher, _topic_paths[topic]
 
 
-def publish(topic: str, event: dict) -> None:
+def publish(topic: str, event: dict, attributes: dict[str, str] | None = None) -> None:
     """Publish a JSON-encoded event to the named topic with trace context.
+
+    `attributes` are merged with the trace carrier; trace keys win.
 
     Blocks until the broker acks — the publisher batches on a background
     thread, and a scale-to-zero Cloud Function (or short-lived process)
@@ -35,4 +37,5 @@ def publish(topic: str, event: dict) -> None:
     publisher, path = _client(topic)
     carrier: dict = {}
     inject(carrier)
-    publisher.publish(path, json.dumps(event).encode(), **carrier).result(timeout=30)
+    merged = {**(attributes or {}), **carrier}
+    publisher.publish(path, json.dumps(event).encode(), **merged).result(timeout=30)

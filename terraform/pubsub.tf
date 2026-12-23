@@ -18,3 +18,11 @@ resource "google_pubsub_topic" "email_events" {
   name       = "email-events"
   depends_on = [google_project_service.apis]
 }
+
+# Message events (one per stored message). The payload carries message text, so
+# every subscription and dead-letter topic on this topic is added one by one,
+# never by a wildcard grant.
+resource "google_pubsub_topic" "message_events" {
+  name       = "message-events"
+  depends_on = [google_project_service.apis]
+}

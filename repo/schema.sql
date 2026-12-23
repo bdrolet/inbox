@@ -60,3 +60,67 @@ CREATE TABLE IF NOT EXISTS tags (
 -- calendar_invites moved to the schedule service (schedule owns calendar logic).
 -- Drop from live installs once confirmed idle:
 --   DROP TABLE IF EXISTS calendar_invites;
+
+-- Unified messages (docs/superpowers/specs/2026-12-15-unified-messages-design.md).
+-- iMessage, WhatsApp and LinkedIn only; email stays in Outlook and in the
+-- classifier's tables above, which nothing below touches.
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    channel         TEXT        NOT NULL CHECK (channel IN ('imessage', 'whatsapp', 'linkedin')),
+    external_id     TEXT        NOT NULL,
+    kind            TEXT        NOT NULL DEFAULT 'direct' CHECK (kind IN ('direct', 'group')),
+    name            TEXT,
+    participants    TEXT[]      NOT NULL DEFAULT '{}',
+    last_message_at TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (channel, external_id),
+    CHECK (kind = 'direct' OR channel = 'imessage')
+);
+CREATE INDEX IF NOT EXISTS conversations_participants ON conversations USING gin (participants);
+CREATE INDEX IF NOT EXISTS conversations_last ON conversations (last_message_at DESC);
+
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    conversation_id UUID        NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    channel         TEXT        NOT NULL CHECK (channel IN ('imessage', 'whatsapp', 'linkedin')),
+    external_id     TEXT        NOT NULL,
+    direction       TEXT        NOT NULL CHECK (direction IN ('in', 'out')),
+    sender          TEXT        NOT NULL,
+    text            TEXT        NOT NULL DEFAULT '',
+    occurred_at     TIMESTAMPTZ NOT NULL,
+    kind            TEXT        NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'reaction', 'system')),
+    has_attachments BOOLEAN     NOT NULL DEFAULT false,
+    send_id         UUID,                 -- the send it came from; Plan 2 adds the table
+    details         JSONB       NOT NULL DEFAULT '{}',
+    raw             JSONB       NOT NULL DEFAULT '{}',  -- non-text metadata only
+    backfill        BOOLEAN     NOT NULL DEFAULT false, -- true: never announced
+    announced_at    TIMESTAMPTZ,          -- when its event was published
+    embed_requested_at TIMESTAMPTZ,       -- when its embedding job was published
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tsv             tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
+    UNIQUE (channel, external_id)
+);
+CREATE INDEX IF NOT EXISTS conversation_messages_thread
+    ON conversation_messages (conversation_id, occurred_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS conversation_messages_time
+    ON conversation_messages (occurred_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS conversation_messages_tsv ON conversation_messages USING gin (tsv);
+
+CREATE TABLE IF NOT EXISTS conversation_message_embeddings (
+    message_id UUID PRIMARY KEY REFERENCES conversation_messages(id) ON DELETE CASCADE,
+    embedding  vector(384) NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS conversation_message_embeddings_hnsw
+    ON conversation_message_embeddings USING hnsw (embedding vector_cosine_ops);
+
+CREATE TABLE IF NOT EXISTS agent_state (
+    channel      TEXT PRIMARY KEY CHECK (channel IN ('imessage', 'whatsapp', 'linkedin')),
+    state        TEXT        NOT NULL CHECK (state IN ('ok', 'paused', 'down')),
+    reason       TEXT,
+    sending      BOOLEAN     NOT NULL DEFAULT false,
+    last_pass_at TIMESTAMPTZ,
+    detail       JSONB       NOT NULL DEFAULT '{}',
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);

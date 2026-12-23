@@ -450,6 +450,19 @@ CREATE TABLE tags (
 
 ---
 
+## 6a. Unified messages (Plan 1: store and read)
+
+Beside the classifier's tables, which nothing here alters, four tables hold iMessage, WhatsApp and LinkedIn messages (email stays in Outlook and the classifier's tables; spec `docs/superpowers/specs/2026-12-15-unified-messages-design.md`):
+
+- `conversations` (`channel`, `external_id`, `kind` direct|group, `participants`; a WhatsApp group is never stored)
+- `conversation_messages` (one row per message; unique on `channel, external_id`; `announced_at` and `embed_requested_at` record what was published, `backfill` rows are never announced; a generated `tsv` column for keyword search)
+- `conversation_message_embeddings` (`vector(384)`, HNSW cosine index)
+- `agent_state` (one row per channel: the Mac agent's last heartbeat)
+
+Flow: the Mac agent posts a batch to `POST /agent/ingest`; `inbox-api` stores it and commits, then publishes one `message_received` or `message_sent` event per new message to `message-events` and one embed job per group of messages to `inbox-messages` (attribute `job=embed`, handled by `handlers/embed.py` in `inbox-process`). A failed publish answers 503 `publish failed` and the agent posts the batch again; only what is still owed is published. Reads (`/messages`, `/conversations`, `/handles`, `/senders`) and search (`POST /messages/search`: meaning, keyword or both, over stored messages and the classifier's mail) are served by `inbox-api`, which embeds the query with `BAAI/bge-small-en-v1.5` baked into its image. Handles are normalised to one spelling (`tel:+15555550101`, `mailto:dana@example.com`, `linkedin:dana-okafor`, `whatsapp:<n>`, `me`). Access is three caller lists on top of Cloud Run IAM (`docs/runbooks/messages.md`). Email through the common routes is partial until Plan 2. Plans 2 to 5 add sending, the Mac agent, LinkedIn and the client.
+
+---
+
 ## 7. Module Structure
 
 ```
